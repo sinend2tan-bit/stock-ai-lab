@@ -158,6 +158,86 @@ def test_journal_first_entry_no_future_warning():
     assert concat_warnings == []
 
 
+def _scan_frame(at):
+    for element in at.dataframe:
+        frame = element.value
+        if hasattr(frame, "columns") and {"順位", "コード", "1単元（100株）"}.issubset(frame.columns):
+            return frame
+    raise AssertionError("scan dataframe with budget columns was not rendered")
+
+
+def _seed_two_scan_rows(at):
+    at.session_state["scan_ranked"] = [
+        scan_row(),
+        scan_row(順位=2, コード="2000.T", 会社名="高値株", 終値=2500.0),
+    ]
+    at.session_state["scan_excluded"] = []
+    at.session_state["scan_meta"] = {
+        "実行日時": SCAN_ID, "対象銘柄数": 2, "ランキング件数": 2,
+        "参考外件数": 0, "取得期間": "2y",
+    }
+    at.session_state["scan_frames"] = {}
+
+
+def test_budget_input_defaults_to_100000():
+    at = AppTest.from_file(APP_PATH).run(timeout=180)
+    assert not at.exception
+    inputs = [n for n in at.number_input if n.key == "budget_jpy"]
+    assert len(inputs) == 1
+    assert inputs[0].value == 100_000
+
+
+def test_scan_table_shows_budget_columns():
+    at = AppTest.from_file(APP_PATH)
+    _seed_two_scan_rows(at)
+    at.run(timeout=180)
+    assert not at.exception
+    frame = _scan_frame(at)
+    assert len(frame) == 2
+    first = frame.iloc[0]
+    assert first["1単元（100株）"] == 11_000.0
+    assert first["予算内"] == "○"
+    second = frame.iloc[1]
+    assert second["1単元（100株）"] == 250_000.0
+    assert second["予算内"] == "―"
+
+
+def test_scan_budget_only_filter_hides_unaffordable_rows():
+    at = AppTest.from_file(APP_PATH)
+    _seed_two_scan_rows(at)
+    at.run(timeout=180)
+    assert not at.exception
+    toggles = [c for c in at.checkbox if c.key == "scan_budget_only"]
+    assert len(toggles) == 1
+    toggles[0].set_value(True).run(timeout=180)
+    assert not at.exception
+    frame = _scan_frame(at)
+    assert len(frame) == 1
+    assert frame.iloc[0]["コード"] == "1000.T"
+    # 絞り込みは表示だけ。元のスキャン結果は2件のまま。
+    assert len(at.session_state["scan_ranked"]) == 2
+
+
+def test_summary_metrics_reflect_scan_and_budget():
+    at = AppTest.from_file(APP_PATH)
+    _seed_two_scan_rows(at)
+    at.run(timeout=180)
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["スキャン最終実行"] == SCAN_ID
+    assert metrics["予算内で買える銘柄"] == "1 件"
+    assert metrics["フォワード登録"] == "0 件"
+    assert metrics["検証記録"] == "0 件"
+
+
+def test_summary_metrics_without_scan_are_honest():
+    at = AppTest.from_file(APP_PATH).run(timeout=180)
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["スキャン最終実行"] == "未実行"
+    assert metrics["予算内で買える銘柄"] == "―"
+
+
 def _watchlist_frame(at):
     for element in at.dataframe:
         frame = element.value

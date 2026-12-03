@@ -25,7 +25,10 @@ from streamlit.testing.v1 import AppTest
 APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 SCAN_ID = "2026-10-19 15:30:00"
 
-SCAN_MAIN_COLUMNS = ["順位", "コード", "会社名", "中期スコア", "中期ラベル", "終値", "データ最終日"]
+SCAN_MAIN_COLUMNS = [
+    "順位", "コード", "会社名", "中期スコア", "中期ラベル", "終値",
+    "1単元（100株）", "予算内", "データ最終日",
+]
 
 
 def scan_row(**overrides):
@@ -129,7 +132,9 @@ def test_scan_table_show_all_columns_toggle(monkeypatch):
     assert len(toggle) == 1
     toggle[0].set_value(True).run(timeout=180)
     assert not at.exception
-    assert list(_scan_dataframe(at).columns) == scan.SCAN_COLUMNS
+    assert list(_scan_dataframe(at).columns) == scan.SCAN_COLUMNS + [
+        "1単元（100株）", "予算内", "買える単元数",
+    ]
 
 
 def test_scan_row_selection_links_to_detail_symbol(monkeypatch):
