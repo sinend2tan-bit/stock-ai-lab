@@ -78,3 +78,19 @@ def with_budget_columns(rows, budget):
 def count_within_budget(rows, budget):
     """予算内で買える行の件数。"""
     return sum(1 for row in rows if within_budget(budget, row.get("終値")))
+
+
+# 監視リストに表示する最大件数
+WATCHLIST_LIMIT = 5
+
+
+def top_affordable(rows, budget, limit=WATCHLIST_LIMIT):
+    """予算内で買える行を、渡された順序のまま最大 limit 件返す。
+
+    予算列を付けた新しい行のリストを返す。元の行は変更しない。
+    順位付けは呼び出し側の順序（スキャンのランキング順）のままで、
+    ここで並べ替えはしない。
+    """
+    enriched = with_budget_columns(rows, budget)
+    affordable = [row for row in enriched if row.get(COLUMN_UNITS) not in (None, 0)]
+    return affordable[:limit]
