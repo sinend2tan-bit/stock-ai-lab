@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 
 import analysis
 import analysis_quality
+import budget
 import data_quality
 import forward
 import scan
@@ -41,7 +42,10 @@ def _apply_symbols_preset(preset_text, market):
 
 
 # スキャン表の既定表示列（全列はチェックボックスで切り替える）
-SCAN_MAIN_COLUMNS = ["順位", "コード", "会社名", "中期スコア", "中期ラベル", "終値", "データ最終日"]
+SCAN_MAIN_COLUMNS = [
+    "順位", "コード", "会社名", "中期スコア", "中期ラベル", "終値",
+    budget.COLUMN_UNIT_COST, budget.COLUMN_WITHIN, "データ最終日",
+]
 SCAN_EXCLUDED_COLUMNS = ["コード", "会社名", "終値", "データ最終日", "警告・理由"]
 
 
@@ -90,6 +94,18 @@ _apply_pending_detail_symbol()
 
 with st.sidebar:
     st.header("設定")
+    budget_jpy = st.number_input(
+        "運用資金（円）",
+        min_value=0,
+        value=100_000,
+        step=1_000,
+        key="budget_jpy",
+        help=(
+            "スキャン表の「予算内」表示と、画面冒頭の要約に使う金額です。"
+            "この画面を開いている間だけ保持され、アプリを再起動すると"
+            "初期値（10万円）に戻ります。証券口座とは連動しません。"
+        ),
+    )
     market = st.selectbox("市場", ["日本株", "米国株"])
     default_symbols = DEFAULT_JP if market == "日本株" else DEFAULT_US
     if market == "日本株":
@@ -406,6 +422,38 @@ def _scan_rows_from_csv(data_bytes):
     }
     return ranked, excluded, meta
 
+
+# 画面冒頭の要約表示。新しいデータ取得は行わず、既存の状態だけから作る。
+# 未実行のものは「0」と偽らず、「未実行／―」と表示する。
+st.markdown("#### 現在の状態")
+_summary_cols = st.columns(4)
+_summary_meta = st.session_state.get("scan_meta")
+_summary_ranked = st.session_state.get("scan_ranked") or []
+if _summary_meta:
+    _summary_cols[0].metric(
+        "スキャン最終実行",
+        str(_summary_meta.get("実行日時", "―")),
+        help=f"ランキング {_summary_meta.get('ランキング件数', 0)} 件",
+    )
+else:
+    _summary_cols[0].metric("スキャン最終実行", "未実行")
+if _summary_ranked:
+    _summary_cols[1].metric(
+        "予算内で買える銘柄",
+        f"{budget.count_within_budget(_summary_ranked, budget_jpy)} 件",
+        help="最新のスキャンのランキングのうち、1単元が運用資金以下の件数です。",
+    )
+else:
+    _summary_cols[1].metric("予算内で買える銘柄", "―")
+_summary_cols[2].metric(
+    "フォワード登録", f"{len(st.session_state.get('fwd_records') or [])} 件"
+)
+_summary_cols[3].metric(
+    "検証記録", f"{len(st.session_state.get('verify_records') or [])} 件"
+)
+st.caption(
+    "スコアはテクニカル条件の一致度であり、的中を示すものではありません（未検証）。"
+)
 
 tab_scan, tab_overview, tab_detail, tab_journal, tab_verify, tab_notes = st.tabs(
     ["スキャン", "銘柄一覧", "個別分析", "仮想売買メモ", "検証", "使い方・注意"]
@@ -912,17 +960,35 @@ with tab_scan:
         meta = st.session_state.scan_meta
         st.caption(f"実行日時：{meta['実行日時']} / 取得期間：{meta['取得期間']}")
         show_all_scan = st.checkbox("スキャン表の全列を表示", key="scan_show_all")
+        budget_only = st.checkbox(
+            "予算内で買える銘柄だけを表示", key="scan_budget_only"
+        )
         ranked_df = pd.DataFrame(st.session_state.scan_ranked, columns=scan.SCAN_COLUMNS)
         ranked_df = ranked_df.astype(object).where(pd.notna(ranked_df), None)
-        ranked_view = ranked_df if show_all_scan else ranked_df[SCAN_MAIN_COLUMNS]
+        # 表示専用の予算列（分析・スコア・順位には使わない）
+        _enriched = budget.with_budget_columns(
+            st.session_state.scan_ranked, budget_jpy
+        )
+        ranked_df[budget.COLUMN_UNIT_COST] = [r[budget.COLUMN_UNIT_COST] for r in _enriched]
+        ranked_df[budget.COLUMN_WITHIN] = [r[budget.COLUMN_WITHIN] for r in _enriched]
+        ranked_df[budget.COLUMN_UNITS] = [r[budget.COLUMN_UNITS] for r in _enriched]
+        # 絞り込みは表示する行だけが対象。scan_ranked 自体と順位は変えない。
+        display_df = ranked_df
+        if budget_only:
+            display_df = display_df[
+                display_df[budget.COLUMN_UNITS].map(
+                    lambda u: u is not None and u >= 1
+                )
+            ]
+        ranked_view = display_df if show_all_scan else display_df[SCAN_MAIN_COLUMNS]
         st.dataframe(
             ranked_view, width="stretch", hide_index=True,
             on_select="rerun", selection_mode="single-row", key="scan_ranked_df",
         )
         selection = (st.session_state.get("scan_ranked_df") or {}).get("selection") or {}
         selected_rows = selection.get("rows") or []
-        if selected_rows and selected_rows[0] < len(ranked_df):
-            chosen = ranked_df.iloc[selected_rows[0]]
+        if selected_rows and selected_rows[0] < len(display_df):
+            chosen = display_df.iloc[selected_rows[0]]
             st.markdown(
                 f"**選択中：{chosen['コード']} {chosen['会社名']}**"
                 "（行を選ぶと「個別分析」タブの対象に反映されます）"
@@ -940,6 +1006,10 @@ with tab_scan:
                     note += "（反映先は日本株の設定です。市場を日本株に切り替えてください）"
                 st.info(note)
                 st.rerun()
+        st.caption(
+            "「1単元」は終値×100株の目安で、手数料は含みません。"
+            "スコアはテクニカル条件の一致度であり、的中を示すものではありません（未検証）。"
+        )
         if st.session_state.scan_excluded:
             st.markdown("**参考外（ランキングには入れていません）**")
             excluded_df = pd.DataFrame(st.session_state.scan_excluded, columns=scan.SCAN_COLUMNS)
@@ -1567,6 +1637,7 @@ with tab_notes:
 - データの新旧は暦日による暫定チェックで、公式の営業日カレンダーとは照合していません。古い可能性がある場合は警告を表示します。
 - 短期スコアは日足のテクニカル条件に基づきます。リアルタイムのデイトレード用シグナルではありません。
 - 自動発注、証券口座への接続、売買注文機能はありません。
+- サイドバー先頭の「運用資金（円）」は、スキャン表の「予算内」表示と画面冒頭の要約に使う、画面内だけの設定です。アプリを再起動すると初期値（10万円）に戻ります。証券口座とは連動せず、入力した金額で自動的に売買することもありません。
 - 仮想売買メモは永続保存されません。CSVを定期的にダウンロードして保管してください。保存したCSVは、仮想売買メモ画面の読み込み口から復元できます。
 - フォワード登録・評価もCSVで保存・復元します。登録や評価の後は、未保存の警告が出ている間にCSVを保存してください。下の「全データのバックアップ」で、検証・メモ・フォワードのCSVを1つのZIPにまとめて保存できます。
 - スキャンのフォワード登録では、現行仕様（V1）に加えて新仕様（V2）も並行して記録し、「スキャン」タブの「V1・V2比較」で比べられます。V2は値動きの大きさで条件をならし、弱い銘柄は「下落注意」として方向判定から外す仕様です。V2は評価中のため、画面の表示や順位づけはV1のままです。十分なフォワード検証が終わるまで、自動で切り替えることはありません。V2で計算できなかった銘柄は記録を作らず、「V2未登録の理由」として理由を残します。
