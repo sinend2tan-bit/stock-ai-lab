@@ -547,7 +547,28 @@ with tab_overview:
             progress.progress((i + 1) / len(symbols))
         status.empty()
         progress.empty()
+        # 表示専用の予算列。日本株は終値から計算し、米国株は通貨が
+        # 違うため「―」とする。分析・スコアには使わない。
+        for row in rows:
+            if market == "日本株":
+                close = row.get("終値")
+                row[budget.COLUMN_UNIT_COST] = budget.unit_cost_jp(close)
+                units = budget.affordable_units(budget_jpy, close)
+                row[budget.COLUMN_WITHIN] = (
+                    None if units is None else ("○" if units >= 1 else "―")
+                )
+            else:
+                row[budget.COLUMN_UNIT_COST] = "―"
+                row[budget.COLUMN_WITHIN] = "―"
         table = pd.DataFrame(rows)
+        _watch_order = [
+            "銘柄", "会社名", "状態", "終値",
+            budget.COLUMN_UNIT_COST, budget.COLUMN_WITHIN,
+            "データ最終日", "本数", "短期", "中期", "長期", "備考",
+        ]
+        table = table.reindex(
+            columns=[c for c in _watch_order if c in table.columns]
+        )
         show_all_watch = st.checkbox("一覧の全列を表示（本数を含む）", key="watchlist_show_all")
         display_table = table if show_all_watch else table.drop(columns=["本数"])
         st.dataframe(display_table, width="stretch", hide_index=True)
@@ -991,6 +1012,33 @@ with tab_scan:
                 )
             ]
         ranked_view = display_df if show_all_scan else display_df[SCAN_MAIN_COLUMNS]
+        # 監視リスト（予算内・上位5）。順位はスキャンのランキング順のまま。
+        # 表示だけのもので、scan_ranked 自体と順位は変えない。
+        _watchlist = budget.top_affordable(
+            st.session_state.scan_ranked, budget_jpy
+        )
+        if _watchlist:
+            st.markdown("**監視リスト（予算内・上位5）**")
+            st.caption("スコアは未検証の条件一致です。")
+            _watch_rows = [
+                {
+                    "順位": row.get("順位"),
+                    "コード": row.get("コード"),
+                    "会社名": row.get("会社名"),
+                    "終値": row.get("終値"),
+                    budget.COLUMN_UNIT_COST: row.get(budget.COLUMN_UNIT_COST),
+                    "中期ラベル": row.get("中期ラベル"),
+                }
+                for row in _watchlist
+            ]
+            st.dataframe(
+                pd.DataFrame(_watch_rows), width="stretch", hide_index=True,
+            )
+            _watch_codes = ", ".join(str(row["コード"]) for row in _watchlist)
+            st.button(
+                "この5社を銘柄コード欄に入れる", key="watchlist_apply",
+                on_click=_apply_symbols_preset, args=(_watch_codes, "日本株"),
+            )
         st.dataframe(
             ranked_view, width="stretch", hide_index=True,
             on_select="rerun", selection_mode="single-row", key="scan_ranked_df",
@@ -1650,6 +1698,7 @@ EMAは直近の価格を重く見る平均線、RSIは買われ過ぎ・売ら�
 - 短期スコアは日足のテクニカル条件に基づきます。リアルタイムのデイトレード用シグナルではありません。
 - 自動発注、証券口座への接続、売買注文機能はありません。
 - サイドバー先頭の「運用資金（円）」は、スキャン表の「予算内」表示と画面上の要約に使う、画面内だけの設定です。アプリを再起動すると初期値（10万円）に戻ります。証券口座とは連動せず、入力した金額で自動的に売買することもありません。
+- 「スキャン」タブの「監視リスト（予算内・上位5）」は、最新のスキャンで1単元が運用資金以下になる銘柄を、順位の高い順に最大5社まで表示します。「この5社を銘柄コード欄に入れる」ボタンで銘柄一覧・個別分析へつなげられます。「銘柄一覧」タブにも「1単元（100株）」「予算内」の列があります。米国株の行は通貨が違うため「―」と表示します。スコアはテクニカル条件の一致度であり、的中を示すものではありません（未検証）。
 - 仮想売買メモは永続保存されません。CSVを定期的にダウンロードして保管してください。保存したCSVは、仮想売買メモ画面の読み込み口から復元できます。
 - フォワード登録・評価もCSVで保存・復元します。登録や評価の後は、未保存の警告が出ている間にCSVを保存してください。下の「全データのバックアップ」で、検証・メモ・フォワードのCSVを1つのZIPにまとめて保存できます。
 - スキャンの登録では、現行の計算方法（V1）に加えて新しい計算方法（V2）も並行して記録し、「スキャン」タブの「V1・V2比較」で比べられます。V2は値動きの大きさで条件をならし、弱い銘柄は「下落注意」として方向の判定から外す方法です。V2は評価中のため、画面の表示や順位はV1のままです。十分な検証が終わるまで、自動で切り替えることはありません。V2で計算できなかった銘柄は記録を作らず、「V2未登録の理由」に理由を残します。

@@ -71,9 +71,61 @@ def _seed_scan(at):
 def _scan_dataframe(at):
     for element in at.dataframe:
         value = element.value
-        if hasattr(value, "columns") and "順位" in value.columns:
+        if (
+            hasattr(value, "columns")
+            and "順位" in value.columns
+            and "中期スコア" in value.columns
+        ):
             return value
     raise AssertionError("scan dataframe was not rendered")
+
+
+def _watchlist_tab_frame(at):
+    for element in at.dataframe:
+        value = element.value
+        if hasattr(value, "columns") and {"銘柄", "状態"}.issubset(value.columns):
+            return value
+    raise AssertionError("watchlist dataframe was not rendered")
+
+
+def _clean_report_dict(n):
+    return {
+        "row_count": n, "rows_dropped_by_dropna": 0,
+        "anomaly_count": 0, "warning_count": 0, "review_count": 0,
+        "unverified_gap_count": 0, "missing_columns": [], "nat_count": 0,
+        "duplicate_dates": [], "out_of_order": [], "future_dates": [],
+        "price_issues": {}, "volume_issues": {}, "missing_per_column": {},
+        "consecutive_missing_runs": [], "last_row_missing": False,
+        "review_gaps": [], "unverified_gaps": [],
+    }
+
+
+def _mock_successful_fetch(monkeypatch, last_close=100.0):
+    n = 120
+    closes = [last_close] * n
+    idx = pd.bdate_range(end=pd.Timestamp.now(tz="Asia/Tokyo").date(), periods=n)
+    raw = pd.DataFrame(
+        {
+            "Open": closes,
+            "High": [c * 1.01 for c in closes],
+            "Low": [c * 0.99 for c in closes],
+            "Close": closes,
+            "Volume": [1000.0] * n,
+        },
+        index=idx,
+    )
+    report_obj = SimpleNamespace(to_dict=lambda: _clean_report_dict(n))
+    monkeypatch.setattr(
+        analysis_quality, "assess", lambda raw_, symbol: (report_obj, [], None)
+    )
+    monkeypatch.setattr(
+        analysis, "fetch_history_bundle", lambda s, p="2y": (raw, raw.copy(), None)
+    )
+    monkeypatch.setattr(analysis, "fetch_history", lambda s, p="2y": (raw, None))
+    monkeypatch.setattr(
+        analysis, "resolve_company_name", lambda _symbol, *_: "テスト銘柄"
+    )
+    st.cache_data.clear()
 
 
 def test_scan_tab_is_first():
@@ -146,6 +198,40 @@ def test_scan_row_selection_links_to_detail_symbol(monkeypatch):
     assert not at.exception
     assert at.session_state["selected_symbol_日本株"] == "1000.T"
     assert "1000.T" in at.session_state["symbols_text_日本株"]
+
+
+def test_watchlist_tab_shows_budget_columns_jp(monkeypatch):
+    """銘柄一覧タブの日本株の行に「1単元（100株）」「予算内」が出る。"""
+    _mock_successful_fetch(monkeypatch, last_close=100.0)
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["symbols_text_日本株"] = "7203.T"
+    at.run(timeout=180)
+    assert not at.exception
+    frame = _watchlist_tab_frame(at)
+    assert len(frame) == 1
+    assert frame.iloc[0]["終値"] == 100.0
+    assert frame.iloc[0]["1単元（100株）"] == 10_000.0
+    assert frame.iloc[0]["予算内"] == "○"
+    # 予算列は終値の直後に並ぶ
+    columns = list(frame.columns)
+    assert columns.index("1単元（100株）") == columns.index("終値") + 1
+    assert columns.index("予算内") == columns.index("終値") + 2
+
+
+def test_watchlist_tab_shows_dash_for_us_stocks(monkeypatch):
+    """銘柄一覧タブの米国株の行は通貨が違うため予算列が「―」。"""
+    _mock_successful_fetch(monkeypatch, last_close=150.0)
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["symbols_text_米国株"] = "AAPL"
+    at.run(timeout=180)
+    assert not at.exception
+    market_select = at.sidebar.selectbox[0]
+    market_select.set_value("米国株").run(timeout=180)
+    assert not at.exception
+    frame = _watchlist_tab_frame(at)
+    assert len(frame) == 1
+    assert frame.iloc[0]["1単元（100株）"] == "―"
+    assert frame.iloc[0]["予算内"] == "―"
 
 
 def test_journal_csv_restore_adds_rows_once(monkeypatch):

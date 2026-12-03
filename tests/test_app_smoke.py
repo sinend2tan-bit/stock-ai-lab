@@ -161,9 +161,22 @@ def test_journal_first_entry_no_future_warning():
 def _scan_frame(at):
     for element in at.dataframe:
         frame = element.value
-        if hasattr(frame, "columns") and {"順位", "コード", "1単元（100株）"}.issubset(frame.columns):
+        if hasattr(frame, "columns") and {"順位", "コード", "1単元（100株）", "中期スコア"}.issubset(frame.columns):
             return frame
     raise AssertionError("scan dataframe with budget columns was not rendered")
+
+
+WATCHLIST_COLUMNS = [
+    "順位", "コード", "会社名", "終値", "1単元（100株）", "中期ラベル",
+]
+
+
+def _scan_watchlist_frame(at):
+    for element in at.dataframe:
+        frame = element.value
+        if hasattr(frame, "columns") and list(frame.columns) == WATCHLIST_COLUMNS:
+            return frame
+    return None
 
 
 def _seed_two_scan_rows(at):
@@ -236,6 +249,52 @@ def test_summary_metrics_without_scan_are_honest():
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["スキャン最終実行"] == "未実行"
     assert metrics["予算内で買える銘柄"] == "―"
+
+
+def test_watchlist_shows_top_affordable_only():
+    at = AppTest.from_file(APP_PATH)
+    _seed_two_scan_rows(at)
+    at.run(timeout=180)
+    assert not at.exception
+    frame = _scan_watchlist_frame(at)
+    assert frame is not None
+    assert len(frame) == 1
+    first = frame.iloc[0]
+    assert first["コード"] == "1000.T"
+    assert first["1単元（100株）"] == 11_000.0
+    assert first["中期ラベル"] == "強い"
+    # 予算外の行は監視リストに出ない
+    assert "2000.T" not in list(frame["コード"])
+
+
+def test_watchlist_apply_button_sets_symbols():
+    at = AppTest.from_file(APP_PATH)
+    _seed_two_scan_rows(at)
+    at.run(timeout=180)
+    assert not at.exception
+    buttons = [b for b in at.button if b.label == "この5社を銘柄コード欄に入れる"]
+    assert len(buttons) == 1
+    buttons[0].click().run(timeout=180)
+    assert not at.exception
+    assert at.session_state["symbols_text_日本株"] == "1000.T"
+
+
+def test_watchlist_hidden_when_none_affordable():
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["scan_ranked"] = [
+        scan_row(順位=1, コード="2000.T", 会社名="高値株", 終値=2500.0),
+    ]
+    at.session_state["scan_excluded"] = []
+    at.session_state["scan_meta"] = {
+        "実行日時": SCAN_ID, "対象銘柄数": 1, "ランキング件数": 1,
+        "参考外件数": 0, "取得期間": "2y",
+    }
+    at.session_state["scan_frames"] = {}
+    at.run(timeout=180)
+    assert not at.exception
+    assert _scan_watchlist_frame(at) is None
+    buttons = [b for b in at.button if b.label == "この5社を銘柄コード欄に入れる"]
+    assert buttons == []
 
 
 def _watchlist_frame(at):
