@@ -72,3 +72,33 @@ def test_count_within_budget():
     ]
     assert budget.count_within_budget(rows, 100_000) == 2
     assert budget.count_within_budget([], 100_000) == 0
+
+
+def test_top_affordable_keeps_rank_order_and_limit():
+    rows = [
+        {"順位": 1, "コード": "1000.T", "終値": 110.0},
+        {"順位": 2, "コード": "2000.T", "終値": 2_500.0},
+        {"順位": 3, "コード": "3000.T", "終値": 900.0},
+        {"順位": 4, "コード": "4000.T", "終値": None},
+        {"順位": 5, "コード": "5000.T", "終値": 500.0},
+        {"順位": 6, "コード": "6000.T", "終値": 100.0},
+        {"順位": 7, "コード": "7000.T", "終値": 200.0},
+    ]
+    top = budget.top_affordable(rows, 100_000, limit=5)
+    # 予算外（2000.T）と終値なし（4000.T）を除き、順位順のまま最大5件
+    assert [r["コード"] for r in top] == [
+        "1000.T", "3000.T", "5000.T", "6000.T", "7000.T",
+    ]
+    assert top[0][budget.COLUMN_UNIT_COST] == 11_000.0
+    assert top[0][budget.COLUMN_WITHIN] == "○"
+    # 元の行は変更しない
+    assert budget.COLUMN_UNIT_COST not in rows[0]
+
+
+def test_top_affordable_empty_when_none_affordable():
+    rows = [
+        {"順位": 1, "コード": "2000.T", "終値": 2_500.0},
+        {"順位": 2, "コード": "4000.T", "終値": None},
+    ]
+    assert budget.top_affordable(rows, 100_000) == []
+    assert budget.top_affordable([], 100_000) == []
