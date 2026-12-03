@@ -143,7 +143,7 @@ def test_detail_tab_diagnoses_raw_not_clean(monkeypatch):
 
 
 def test_detail_tab_fetches_bundle_once(monkeypatch):
-    # 一覧の4銘柄を各1回取得し、個別分析は選択銘柄のキャッシュを再利用する。
+    # 一覧の3銘柄（初期値＝監視銘柄）を各1回取得し、個別分析は選択銘柄のキャッシュを再利用する。
     raw = _frame()
     clean = raw.copy()
     calls = []
@@ -157,5 +157,5 @@ def test_detail_tab_fetches_bundle_once(monkeypatch):
     st.cache_data.clear()
     at = AppTest.from_file(APP_PATH).run(timeout=180)
     assert not at.exception
-    assert len(calls) == 4
-    assert {symbol for symbol, _period in calls} == {"7203.T", "6758.T", "8306.T", "9984.T"}
+    assert len(calls) == 3
+    assert {symbol for symbol, _period in calls} == {"5401.T", "8766.T", "4689.T"}

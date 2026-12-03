@@ -34,13 +34,10 @@ st.warning(
     "（詳しい注意は「使い方・注意」タブにあります）。"
 )
 
-DEFAULT_JP = "7203.T, 6758.T, 8306.T, 9984.T"
 DEFAULT_US = "AAPL, MSFT, NVDA, SPY"
 WATCHLIST_JP = "5401.T, 8766.T, 4689.T"
 PRESETS_JP = {
-    "標準": DEFAULT_JP,
     "監視銘柄": WATCHLIST_JP,
-    "標準＋監視銘柄": DEFAULT_JP + ", " + WATCHLIST_JP,
 }
 
 
@@ -90,7 +87,7 @@ def _apply_pending_detail_symbol():
     if not pending:
         return
     text_key = "symbols_text_日本株"
-    current = st.session_state.get(text_key, DEFAULT_JP)
+    current = st.session_state.get(text_key, WATCHLIST_JP)
     codes = [s.strip().upper() for s in current.split(",") if s.strip()]
     if pending not in codes:
         codes.append(pending)
@@ -115,7 +112,7 @@ with st.sidebar:
         ),
     )
     market = st.selectbox("市場", ["日本株", "米国株"])
-    default_symbols = DEFAULT_JP if market == "日本株" else DEFAULT_US
+    default_symbols = WATCHLIST_JP if market == "日本株" else DEFAULT_US
     if market == "日本株":
         st.caption("銘柄プリセット（押すと銘柄コード欄が置き換わります）")
         preset_cols = st.columns(len(PRESETS_JP))
