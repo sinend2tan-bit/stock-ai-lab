@@ -157,5 +157,5 @@ def test_detail_tab_fetches_bundle_once(monkeypatch):
     st.cache_data.clear()
     at = AppTest.from_file(APP_PATH).run(timeout=180)
     assert not at.exception
-    assert len(calls) == 3
-    assert {symbol for symbol, _period in calls} == {"5401.T", "8766.T", "4689.T"}
+    assert len(calls) == 5
+    assert {symbol for symbol, _period in calls} == {"5401.T", "3661.T", "3556.T", "5246.T", "5955.T"}
