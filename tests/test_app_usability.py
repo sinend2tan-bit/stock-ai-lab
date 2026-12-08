@@ -142,7 +142,7 @@ def test_watchlist_preset_button_sets_symbols(monkeypatch):
     assert len(button) == 1
     button[0].click().run(timeout=180)
     assert not at.exception
-    assert at.session_state["symbols_text_日本株"] == "5401.T, 8766.T, 4689.T"
+    assert at.session_state["symbols_text_日本株"] == "5401.T, 3661.T, 3556.T, 5246.T, 5955.T"
 
 
 def test_scan_csv_restore_renders_previous_results(monkeypatch):
