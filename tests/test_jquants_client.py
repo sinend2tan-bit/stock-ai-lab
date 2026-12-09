@@ -44,7 +44,7 @@ class FakeTransport:
 
 def make_client(transport, **kwargs):
     kwargs.setdefault("sleeper", lambda seconds: None)
-    config = JQuantsConfig(api_key=TEST_KEY, base_url="https://example.invalid")
+    config = JQuantsConfig(api_key=TEST_KEY)
     return JQuantsClient(config, transport=transport, **kwargs)
 
 
@@ -74,7 +74,18 @@ def test_client_requires_config_with_key():
 def test_env_var_is_read_when_present():
     config = JQuantsConfig.from_env({"JQUANTS_API_KEY": TEST_KEY})
     assert config.api_key == TEST_KEY
+    assert config.base_url == "https://api.jquants.com"
     assert TEST_KEY not in repr(config)
+
+
+def test_rejects_untrusted_base_url():
+    with pytest.raises(ValueError, match="official HTTPS endpoint"):
+        JQuantsConfig.from_env({
+            "JQUANTS_API_KEY": TEST_KEY,
+            "JQUANTS_BASE_URL": "https://attacker.example",
+        })
+    with pytest.raises(ValueError, match="official HTTPS endpoint"):
+        JQuantsConfig(api_key=TEST_KEY, base_url="http://api.jquants.com")
 
 
 # --- basic fetch / pagination ------------------------------------------
