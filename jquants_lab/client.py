@@ -112,6 +112,16 @@ class JQuantsConfig:
     api_key: str = field(repr=False)
     base_url: str = DEFAULT_BASE_URL
 
+    def __post_init__(self) -> None:
+        # Never forward x-api-key to an environment-selected arbitrary host.
+        base_url = (self.base_url or DEFAULT_BASE_URL).strip().rstrip("/")
+        if base_url != DEFAULT_BASE_URL:
+            raise ValueError(
+                f"{BASE_URL_ENV_VAR} must be the official HTTPS endpoint "
+                f"{DEFAULT_BASE_URL}; custom hosts are rejected."
+            )
+        object.__setattr__(self, "base_url", base_url)
+
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "JQuantsConfig":
         source = os.environ if env is None else env
@@ -122,7 +132,7 @@ class JQuantsConfig:
                 "自分の J-Quants APIキーを環境変数に設定してください"
                 "（チャットやソースコードにキーを貼らないでください）。"
             )
-        base_url = (source.get(BASE_URL_ENV_VAR) or DEFAULT_BASE_URL).rstrip("/")
+        base_url = (source.get(BASE_URL_ENV_VAR) or DEFAULT_BASE_URL).strip().rstrip("/")
         return cls(api_key=key, base_url=base_url)
 
 
