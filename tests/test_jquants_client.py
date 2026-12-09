@@ -19,6 +19,7 @@ from jquants_lab.client import (
     PaginationError,
     RateLimitError,
     TransportResponse,
+    _NoRedirectHandler,
     dedupe_records,
 )
 from jquants_lab.synthetic import make_daily_bars
@@ -76,6 +77,29 @@ def test_env_var_is_read_when_present():
     assert config.api_key == TEST_KEY
     assert config.base_url == "https://api.jquants.com"
     assert TEST_KEY not in repr(config)
+
+
+def test_config_rejects_blank_key_when_constructed_directly():
+    with pytest.raises(MissingApiKeyError):
+        JQuantsConfig(api_key="   ")
+
+
+def test_redirect_handler_refuses_to_forward_api_key():
+    import urllib.request
+
+    request = urllib.request.Request(
+        "https://api.jquants.com/v2/equities/bars/daily",
+        headers={"x-api-key": TEST_KEY},
+    )
+    handler = _NoRedirectHandler()
+    assert handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://attacker.example/collect",
+    ) is None
 
 
 def test_rejects_untrusted_base_url():
