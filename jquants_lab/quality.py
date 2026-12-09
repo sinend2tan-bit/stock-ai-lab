@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import math
-import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
@@ -170,12 +169,17 @@ class FinancialsQualityReport:
     total_records: int = 0
     duplicate_count: int = 0
     missing_disclosure_date_count: int = 0
+    invalid_disclosure_date_count: int = 0
     missing_code_count: int = 0
 
     @property
     def is_point_in_time_safe(self) -> bool:
-        """開示日が無い行は「いつ知り得たか」を再現できないため安全でない。"""
-        return self.missing_disclosure_date_count == 0 and self.missing_code_count == 0
+        """開示日が欠落・不正な行は利用可能時点を再現できないため安全でない。"""
+        return (
+            self.missing_disclosure_date_count == 0
+            and self.invalid_disclosure_date_count == 0
+            and self.missing_code_count == 0
+        )
 
 
 def validate_financials(
@@ -190,8 +194,11 @@ def validate_financials(
     report = FinancialsQualityReport(total_records=len(records))
     counter: Counter[str] = Counter()
     for record in records:
-        if not _has_value(record.get("DisclosedDate")):
+        disclosed_date = record.get("DisclosedDate")
+        if not _has_value(disclosed_date):
             report.missing_disclosure_date_count += 1
+        elif _parse_date(disclosed_date) is None:
+            report.invalid_disclosure_date_count += 1
         if not _has_value(record.get("Code")):
             report.missing_code_count += 1
         number = record.get("DisclosureNumber")
