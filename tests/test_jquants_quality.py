@@ -36,6 +36,14 @@ def test_missing_and_null_fields_are_counted():
     assert not report.is_clean
 
 
+def test_blank_required_ohlc_value_is_missing():
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0]["Open"] = ""
+    report = validate_bars(bars)
+    assert report.missing_field_counts.get("Open") == 1
+    assert not report.is_clean
+
+
 def test_invalid_date_and_nonpositive_close():
     bars = make_daily_bars(days=1)
     bars[0] = dict(bars[0], Date="2024-13-40")
@@ -84,6 +92,14 @@ def test_out_of_order_detected():
     report = validate_bars(shuffled)
     assert report.out_of_order_count >= 1
     assert not report.is_clean
+
+
+def test_financials_blank_disclosure_date_is_not_point_in_time_safe():
+    fins = make_financials(codes=("7203",))
+    fins[0]["DisclosedDate"] = ""
+    report = validate_financials(fins)
+    assert report.missing_disclosure_date_count == 1
+    assert not report.is_point_in_time_safe
 
 
 def test_financials_point_in_time_checks():
