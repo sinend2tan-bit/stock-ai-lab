@@ -14,9 +14,10 @@
 - GET /v2/equities/master       銘柄一覧
 - GET /v2/fins/summary          財務サマリー
 
-ページネーションは pagination_key をたどる。レスポンスのデータ配列キーは
-エンドポイントごとに異なる可能性があるため、明示指定がなければ本文中の
-唯一のリスト型フィールドを自動検出する (初回実接続時に要確認)。
+V2 API の公式レスポンスは data 配列と pagination_key。各エンドポイントの
+メソッドは data_key="data" を明示し、日足・銘柄マスター・財務サマリーの
+短縮フィールド名を内部の canonical 名へ正規化する。汎用 fetch_all_pages
+では必要に応じてデータ配列キーを明示できる。
 """
 
 from __future__ import annotations
@@ -186,6 +187,50 @@ def _extract_records(
         )
     return body[list_fields[0]]
 
+V2_DAILY_FIELD_MAP = {
+    "O": "Open",
+    "H": "High",
+    "L": "Low",
+    "C": "Close",
+    "Vo": "Volume",
+    "AdjO": "AdjustmentOpen",
+    "AdjH": "AdjustmentHigh",
+    "AdjL": "AdjustmentLow",
+    "AdjC": "AdjustmentClose",
+    "AdjVo": "AdjustmentVolume",
+    "AdjFactor": "AdjustmentFactor",
+}
+V2_MASTER_FIELD_MAP = {
+    "CoName": "CompanyName",
+    "CoNameEn": "CompanyNameEn",
+    "S17": "Sector17Code",
+    "S17Nm": "Sector17",
+    "S33": "Sector33Code",
+    "S33Nm": "Sector33",
+    "ScaleCat": "ScaleCategory",
+    "Mkt": "MarketCode",
+    "MktNm": "Market",
+    "Mrgn": "MarginCategory",
+    "MrgnNm": "MarginCategoryName",
+    "ProdCat": "ProductCategory",
+}
+V2_FINANCIAL_FIELD_MAP = {
+    "DiscDate": "DisclosedDate",
+    "DiscNo": "DisclosureNumber",
+    "DocType": "TypeOfDocument",
+}
+
+
+def _normalize_result(
+    result: FetchResult, field_map: Mapping[str, str]
+) -> FetchResult:
+    """V2短縮フィールドを保持したまま内部canonical名を追加する。"""
+    for record in result.records:
+        for source_name, canonical_name in field_map.items():
+            if source_name in record and canonical_name not in record:
+                record[canonical_name] = record[source_name]
+    return result
+
 
 class JQuantsClient:
     """読み取り専用クライアント。書き込み系メソッドは持たない。"""
@@ -292,22 +337,26 @@ class JQuantsClient:
 
     def get_daily_bars(self, date: str) -> FetchResult:
         """単一日の全銘柄日足。調整済み/未調整は行内のフィールドで区別される。"""
-        return self.fetch_all_pages(
+        result = self.fetch_all_pages(
             "/v2/equities/bars/daily",
             params={"date": date},
+            data_key="data",
             key_fields=("Date", "Code"),
         )
+        return _normalize_result(result, V2_DAILY_FIELD_MAP)
 
     def get_listed_info(self, date: Optional[str] = None) -> FetchResult:
         """銘柄一覧。過去日付を指定すれば当時の上場銘柄が得られる想定。"""
         params: dict[str, Any] = {}
         if date is not None:
             params["date"] = date
-        return self.fetch_all_pages(
+        result = self.fetch_all_pages(
             "/v2/equities/master",
             params=params,
+            data_key="data",
             key_fields=("Date", "Code"),
         )
+        return _normalize_result(result, V2_MASTER_FIELD_MAP)
 
     def get_financial_summary(
         self,
@@ -320,8 +369,10 @@ class JQuantsClient:
             params["code"] = code
         if date is not None:
             params["date"] = date
-        return self.fetch_all_pages(
+        result = self.fetch_all_pages(
             "/v2/fins/summary",
             params=params,
-            key_fields=("DisclosureNumber",),
+            data_key="data",
+            key_fields=("DiscNo",),
         )
+        return _normalize_result(result, V2_FINANCIAL_FIELD_MAP)
