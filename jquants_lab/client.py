@@ -23,6 +23,7 @@ V2 API の公式レスポンスは data 配列と pagination_key。各エンド�
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import urllib.error
@@ -170,9 +171,16 @@ def dedupe_records(
     unique: list[dict[str, Any]] = []
     duplicates = 0
     for record in records:
-        if all(record.get(name) is not None for name in key_fields):
-            key = "|".join(str(record.get(name)) for name in key_fields)
+        key_values = [record.get(name) for name in key_fields]
+        if all(
+            value is not None
+            and not (isinstance(value, str) and not value.strip())
+            for value in key_values
+        ):
+            key = "|".join(str(value) for value in key_values)
         else:
+            # V2 uses empty strings for some missing fields. Treat those
+            # as an unavailable key and fall back to the whole record.
             key = json.dumps(dict(record), sort_keys=True, default=str)
         if key in seen:
             duplicates += 1
@@ -189,6 +197,8 @@ def _extract_records(
         value = body.get(data_key)
         if not isinstance(value, list):
             raise JQuantsApiError(200, f"response field '{data_key}' is not a list")
+        if any(not isinstance(record, Mapping) for record in value):
+            raise JQuantsApiError(200, f"response field '{data_key}' contains a non-object record")
         return value
     list_fields = [
         name
@@ -274,9 +284,10 @@ class JQuantsClient:
         for name, value in headers.items():
             if name.lower() == "retry-after":
                 try:
-                    return float(value)
-                except (TypeError, ValueError):
+                    seconds = float(value)
+                except (TypeError, ValueError, OverflowError):
                     return None
+                return seconds if math.isfinite(seconds) and seconds >= 0 else None
         return None
 
     def _get(self, path: str, params: Mapping[str, Any]) -> TransportResponse:
@@ -334,11 +345,12 @@ class JQuantsClient:
                 break
             if len(page_records) == 0:
                 anomalies.append("empty page returned with a pagination_key")
-            if next_key in seen_page_keys:
+            normalized_key = str(next_key)
+            if normalized_key in seen_page_keys:
                 raise PaginationError(
                     f"pagination_key repeated (possible loop): path={path}"
                 )
-            seen_page_keys.add(str(next_key))
+            seen_page_keys.add(normalized_key)
             current_params = {**current_params, "pagination_key": next_key}
         unique, duplicates = dedupe_records(raw_records, key_fields)
         return FetchResult(
