@@ -79,6 +79,14 @@ Transport = Callable[
 ]
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """認証ヘッダー付きリクエストの別ホストへの転送を防ぐ。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # J-Quants APIキーを含むリクエストはリダイレクト先へ再送しない。
+        return None
+
+
 def urllib_transport(
     method: str,
     url: str,
@@ -92,9 +100,8 @@ def urllib_transport(
     full_url = url + ("?" + query if query else "")
     request = urllib.request.Request(full_url, method=method, headers=dict(headers))
     try:
-        with urllib.request.urlopen(
-            request, timeout=DEFAULT_TIMEOUT_SECONDS
-        ) as response:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(request, timeout=DEFAULT_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
             return TransportResponse(
                 response.status, payload, dict(response.headers.items())
@@ -114,6 +121,13 @@ class JQuantsConfig:
     base_url: str = DEFAULT_BASE_URL
 
     def __post_init__(self) -> None:
+        api_key = (self.api_key or "").strip()
+        if not api_key:
+            raise MissingApiKeyError(
+                f"環境変数 {API_KEY_ENV_VAR} が未設定です。"
+                "APIキーを空欄のまま使用することはできません。"
+            )
+        object.__setattr__(self, "api_key", api_key)
         # Never forward x-api-key to an environment-selected arbitrary host.
         base_url = (self.base_url or DEFAULT_BASE_URL).strip().rstrip("/")
         if base_url != DEFAULT_BASE_URL:
