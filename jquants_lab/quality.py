@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
@@ -30,6 +31,7 @@ class BarsQualityReport:
     null_value_counts: dict[str, int] = field(default_factory=dict)
     invalid_date_count: int = 0
     nonpositive_close_count: int = 0
+    invalid_numeric_count: int = 0
     inconsistent_ohlc_count: int = 0
     out_of_order_count: int = 0
     # {"code": ..., "from": ..., "to": ..., "gap_days": ...}
@@ -40,11 +42,16 @@ class BarsQualityReport:
     @property
     def is_clean(self) -> bool:
         return (
-            self.duplicate_count == 0
+            self.total_records > 0
+            and self.has_raw_series
+            and self.duplicate_count == 0
             and self.invalid_date_count == 0
             and self.nonpositive_close_count == 0
+            and self.invalid_numeric_count == 0
             and self.inconsistent_ohlc_count == 0
+            and self.out_of_order_count == 0
             and not self.missing_field_counts
+            and not self.null_value_counts
             and not self.date_gaps
         )
 
@@ -72,8 +79,8 @@ def validate_bars(
     dates_by_code: dict[str, list[date]] = {}
 
     for record in records:
-        for name in BAR_REQUIRED_FIELDS:
-            if record.get(name) is None:
+        for name in BAR_REQUIRED_FIELDS + RAW_PRICE_FIELDS:
+            if name not in record or record.get(name) is None:
                 report.missing_field_counts[name] = (
                     report.missing_field_counts.get(name, 0) + 1
                 )
@@ -82,9 +89,9 @@ def validate_bars(
                 report.null_value_counts[name] = (
                     report.null_value_counts.get(name, 0) + 1
                 )
-        if any(record.get(name) is not None for name in RAW_PRICE_FIELDS):
+        if all(record.get(name) is not None for name in RAW_PRICE_FIELDS):
             report.has_raw_series = True
-        if any(record.get(name) is not None for name in ADJUSTED_PRICE_FIELDS):
+        if all(record.get(name) is not None for name in ADJUSTED_PRICE_FIELDS):
             report.has_adjusted_series = True
 
         code = record.get("Code")
@@ -95,12 +102,37 @@ def validate_bars(
             key_counter[f"{record.get('Date')}|{code}"] += 1
             dates_by_code.setdefault(str(code), []).append(day)
 
-        close = record.get("Close")
-        if isinstance(close, (int, float)) and close <= 0:
+        numeric_values: dict[str, float] = {}
+        for name in RAW_PRICE_FIELDS:
+            value = record.get(name)
+            if value is None:
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError, OverflowError):
+                report.invalid_numeric_count += 1
+                continue
+            if not math.isfinite(numeric):
+                report.invalid_numeric_count += 1
+                continue
+            numeric_values[name] = numeric
+
+        close = numeric_values.get("Close")
+        if close is not None and close <= 0:
             report.nonpositive_close_count += 1
-        open_, high, low = record.get("Open"), record.get("High"), record.get("Low")
-        if all(isinstance(v, (int, float)) for v in (open_, high, low, close)):
-            if high < low or not (low <= close <= high) or not (low <= open_ <= high):
+        if len(numeric_values) == len(RAW_PRICE_FIELDS):
+            open_, high, low, close = (
+                numeric_values["Open"],
+                numeric_values["High"],
+                numeric_values["Low"],
+                numeric_values["Close"],
+            )
+            if (
+                any(value <= 0 for value in numeric_values.values())
+                or high < low
+                or not (low <= close <= high)
+                or not (low <= open_ <= high)
+            ):
                 report.inconsistent_ohlc_count += 1
 
     report.duplicate_count = sum(
