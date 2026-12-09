@@ -49,10 +49,14 @@ def chronological_split(
     previous_day: Optional[date] = None
     for item in items:
         day = date_of(item)
+        if type(day) is not date:
+            raise ValueError("date_of must return a date for every item")
         if previous_day is not None and day < previous_day:
             raise ValueError("items must be ordered by nondecreasing date")
         previous_day = day
         label_end = label_end_date_of(item) if label_end_date_of is not None else None
+        if label_end_date_of is not None and type(label_end) is not date:
+            raise ValueError("label_end_date_of must return a date for every item")
         if label_end is not None and label_end < day:
             raise ValueError("label end date cannot precede prediction date")
         if day <= train_until:
