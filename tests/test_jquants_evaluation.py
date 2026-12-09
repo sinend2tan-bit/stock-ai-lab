@@ -64,6 +64,26 @@ def test_chronological_split_rejects_reversed_bounds():
         )
 
 
+def test_chronological_split_purges_label_windows_crossing_boundaries():
+    items = [
+        {"date": date(2024, 1, 17), "label_end": date(2024, 1, 21), "name": "train_crosses"},
+        {"date": date(2024, 1, 18), "label_end": date(2024, 1, 19), "name": "train_safe"},
+        {"date": date(2024, 1, 22), "label_end": date(2024, 1, 28), "name": "validation_safe"},
+        {"date": date(2024, 1, 25), "label_end": date(2024, 2, 1), "name": "validation_crosses"},
+        {"date": date(2024, 1, 30), "label_end": date(2024, 2, 5), "name": "test"},
+    ]
+    train, validation, test = chronological_split(
+        items,
+        date_of=lambda item: item["date"],
+        label_end_date_of=lambda item: item["label_end"],
+        train_until=date(2024, 1, 19),
+        validation_until=date(2024, 1, 29),
+    )
+    assert [item["name"] for item in train] == ["train_safe"]
+    assert [item["name"] for item in validation] == ["validation_safe"]
+    assert [item["name"] for item in test] == ["test"]
+
+
 def test_point_in_time_assertion():
     assert_point_in_time([date(2024, 2, 9)], date(2024, 2, 13))  # 開示後はOK
     with pytest.raises(ValueError):
@@ -94,6 +114,27 @@ def test_forward_returns_on_synthetic_bars():
     results = forward_returns(bars, horizon=5)
     assert len(results) == 10 - 5
     assert all("forward_return" in row for row in results)
+
+
+def test_forward_returns_does_not_substitute_close_when_open_missing():
+    bars = [
+        {"Date": "2024-01-09", "Open": 100.0, "Close": 100.0},
+        {"Date": "2024-01-10", "Open": None, "Close": 120.0},
+        {"Date": "2024-01-11", "Open": 130.0, "Close": 132.0},
+    ]
+    results = forward_returns(bars, horizon=1)
+    assert len(results) == 1
+    assert results[0]["date"] == "2024-01-10"
+    assert results[0]["entry_price"] == 130.0
+
+
+def test_forward_returns_rejects_unsorted_or_duplicate_dates():
+    bars = [
+        {"Date": "2024-01-10", "Open": 100.0, "Close": 100.0},
+        {"Date": "2024-01-09", "Open": 110.0, "Close": 120.0},
+    ]
+    with pytest.raises(ValueError, match="strictly increasing"):
+        forward_returns(bars, horizon=1)
 
 
 def test_classification_metrics_known_values():
