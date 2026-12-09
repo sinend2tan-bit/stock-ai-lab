@@ -14,9 +14,10 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 
 def chronological_split(
@@ -25,32 +26,46 @@ def chronological_split(
     train_until: date,
     validation_until: date,
     embargo_days: int = 0,
+    label_end_date_of: Optional[Callable[[Any], date]] = None,
 ) -> tuple[list[Any], list[Any], list[Any]]:
     """日付順に train / validation / test へ分割する。
 
-    - train: date <= train_until
-    - validation: train_until < date <= validation_until
-      (embargo_days > 0 のとき境界直後の期間を validation から除く)
-    - test: date > validation_until
-      (embargo_days > 0 のとき境界直後の期間を test から除く)
-    3集合は素であり、元の並び順を保つ。
+    embargo_days は各境界直後の暦日バッファを除外する。
+    予測ラベルが将来期間を使う場合は label_end_date_of を必ず渡す。
+    その場合、train のラベル終了日は train_until 以前、validation の
+    ラベル終了日は validation_until 以前でなければ採用しない（境界跨ぎをpurge）。
+    label_end_date_of を省略した場合、これは暦日ギャップ付き分割であり、
+    ラベル期間の重複をpurgeするものではない。
+    元の並び順を保ち、入力日付が逆行する場合は停止する。
     """
     if validation_until <= train_until:
         raise ValueError("validation_until must be after train_until")
+    if not isinstance(embargo_days, int) or isinstance(embargo_days, bool) or embargo_days < 0:
+        raise ValueError("embargo_days must be a non-negative integer")
     embargo = timedelta(days=embargo_days)
     train: list[Any] = []
     validation: list[Any] = []
     test: list[Any] = []
+    previous_day: Optional[date] = None
     for item in items:
         day = date_of(item)
+        if previous_day is not None and day < previous_day:
+            raise ValueError("items must be ordered by nondecreasing date")
+        previous_day = day
+        label_end = label_end_date_of(item) if label_end_date_of is not None else None
+        if label_end is not None and label_end < day:
+            raise ValueError("label end date cannot precede prediction date")
         if day <= train_until:
-            train.append(item)
+            if label_end is None or label_end <= train_until:
+                train.append(item)
         elif day <= validation_until:
-            if day > train_until + embargo:
+            if (
+                day > train_until + embargo
+                and (label_end is None or label_end <= validation_until)
+            ):
                 validation.append(item)
-        else:
-            if day > validation_until + embargo:
-                test.append(item)
+        elif day > validation_until + embargo:
+            test.append(item)
     return train, validation, test
 
 
@@ -78,14 +93,36 @@ def forward_returns(
 ) -> list[dict[str, Any]]:
     """単一銘柄の日足 (日付昇順) から前方リターンを計算する足場。
 
-    前提 (パイロット設計どおり明記):
-    - エントリー: 予測日の翌営業日の始値 (Open が無ければ Close で代替)。
+    前提:
+    - エントリー: 予測日の翌営業日の始値 (Open)。Open欠損時は代替せず評価不能。
     - 出口: エントリー日を 1 日目として horizon 営業日目の終値。
     - 価格は呼び出し側が選んだ系列 (生 or 調整済み) をそのまま使う。
-    期間が足りない行は結果に含めない。
+    日付は一意・昇順、価格は正の有限値でなければならない。
+    期間不足や無効価格のサンプルは結果に含めない。
     """
     if horizon < 1:
         raise ValueError("horizon must be >= 1")
+
+    previous_day: Optional[date] = None
+    for bar in bars:
+        raw_day = bar.get("Date")
+        try:
+            day = date.fromisoformat(raw_day) if isinstance(raw_day, str) else raw_day
+        except ValueError as exc:
+            raise ValueError("bars must contain valid ISO dates in ascending order") from exc
+        if type(day) is not date:
+            raise ValueError("bars must contain valid ISO dates in ascending order")
+        if previous_day is not None and day <= previous_day:
+            raise ValueError("bars dates must be unique and strictly increasing")
+        previous_day = day
+
+    def positive_finite_price(value: Any) -> Optional[float]:
+        try:
+            price = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return price if math.isfinite(price) and price > 0 else None
+
     results: list[dict[str, Any]] = []
     for index in range(len(bars)):
         entry_index = index + 1
@@ -93,11 +130,9 @@ def forward_returns(
         if exit_index >= len(bars):
             break
         entry_bar = bars[entry_index]
-        entry_price = entry_bar.get("Open")
-        if entry_price is None:
-            entry_price = entry_bar.get("Close")
-        exit_price = bars[exit_index].get("Close")
-        if not entry_price or exit_price is None:
+        entry_price = positive_finite_price(entry_bar.get("Open"))
+        exit_price = positive_finite_price(bars[exit_index].get("Close"))
+        if entry_price is None or exit_price is None:
             continue
         results.append(
             {
