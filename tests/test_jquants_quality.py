@@ -113,6 +113,14 @@ def test_financials_point_in_time_checks():
     assert not broken_report.is_point_in_time_safe
 
 
+def test_financials_reject_invalid_disclosure_date():
+    fins = make_financials()
+    invalid = [dict(fins[0], DisclosedDate="2026-02-30")]
+    report = validate_financials(invalid)
+    assert report.invalid_disclosure_date_count == 1
+    assert not report.is_point_in_time_safe
+
+
 def test_financials_duplicates_by_disclosure_number():
     fins = make_financials()
     report = validate_financials(fins + fins[:1])
