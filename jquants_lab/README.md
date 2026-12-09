@@ -28,12 +28,13 @@ J-Quants 公式サイトで行います（代行しません）。
 
 ```bash
 export JQUANTS_API_KEY="<自分のAPIキー>"
-# 任意: ベースURLを変える場合のみ
-export JQUANTS_BASE_URL="https://api.jquants.com"
+# APIキーの送信先は公式HTTPSホストに固定（JQUANTS_BASE_URLの任意変更は不可）
 ```
 
 - 環境変数が未設定・空の場合、クライアントは `MissingApiKeyError` で即座に
   停止し、ネットワーク呼び出しを一切行いません（fail closed）。
+- APIキー送信先は `https://api.jquants.com` に固定し、`JQUANTS_BASE_URL` に
+  他のhost・scheme・pathを指定した場合は `ValueError` で停止します。
 - キーは例外メッセージ・リクエストログにも含めません。リクエストログに
   残るのはパス・応答コード・件数だけです。
 
@@ -65,7 +66,7 @@ export JQUANTS_BASE_URL="https://api.jquants.com"
 | --- | --- |
 | `client.py` | 読み取り専用クライアント。環境変数キー、ページング全件取得、重複排除、429 待機・再開（上限つき）、取得ログ（認証情報なし） |
 | `quality.py` | データ品質検証。スキーマ（必須項目・NULL）、重複、日付の連続性・順序、OHLC 整合性、調整済み/生系列の有無。財務は開示日の欠落を point-in-time 観点で検査 |
-| `evaluation.py` | 時系列評価の準備。時系列順の学習/検証/最終テスト分割（embargo 付き）、point-in-time assert、前方リターン（翌営業日始値エントリー前提）、分類指標、固定モデル vs 候補モデルの比較インターフェース。評価の実行自体は別工程 |
+| `evaluation.py` | 時系列評価の準備。時系列順の学習/検証/最終テスト分割（暦日gapと、label_end_date_of指定時の境界跨ぎlabel purge）、point-in-time assert、前方リターン（翌営業日始値のみ。Open欠損は評価不能）、分類指標、固定モデル vs 候補モデルの比較インターフェース。評価の実行自体は別工程 |
 | `synthetic.py` | 合成データ生成器（実データではない）。テスト専用 |
 
 ## テストの実行方法
