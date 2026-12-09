@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
@@ -56,6 +57,12 @@ class BarsQualityReport:
         )
 
 
+def _has_value(value: Any) -> bool:
+    return value is not None and not (
+        isinstance(value, str) and not value.strip()
+    )
+
+
 def _parse_date(value: Any) -> date | None:
     if not isinstance(value, str):
         return None
@@ -80,7 +87,7 @@ def validate_bars(
 
     for record in records:
         for name in BAR_REQUIRED_FIELDS + RAW_PRICE_FIELDS:
-            if name not in record or record.get(name) is None:
+            if name not in record or not _has_value(record.get(name)):
                 report.missing_field_counts[name] = (
                     report.missing_field_counts.get(name, 0) + 1
                 )
@@ -89,9 +96,9 @@ def validate_bars(
                 report.null_value_counts[name] = (
                     report.null_value_counts.get(name, 0) + 1
                 )
-        if all(record.get(name) is not None for name in RAW_PRICE_FIELDS):
+        if all(_has_value(record.get(name)) for name in RAW_PRICE_FIELDS):
             report.has_raw_series = True
-        if all(record.get(name) is not None for name in ADJUSTED_PRICE_FIELDS):
+        if all(_has_value(record.get(name)) for name in ADJUSTED_PRICE_FIELDS):
             report.has_adjusted_series = True
 
         code = record.get("Code")
@@ -183,9 +190,9 @@ def validate_financials(
     report = FinancialsQualityReport(total_records=len(records))
     counter: Counter[str] = Counter()
     for record in records:
-        if record.get("DisclosedDate") is None:
+        if not _has_value(record.get("DisclosedDate")):
             report.missing_disclosure_date_count += 1
-        if record.get("Code") is None:
+        if not _has_value(record.get("Code")):
             report.missing_code_count += 1
         number = record.get("DisclosureNumber")
         if number is not None:
