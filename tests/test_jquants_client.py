@@ -49,7 +49,7 @@ def make_client(transport, **kwargs):
 
 
 def page(records, pagination_key=None):
-    body = {"daily_quotes": records}
+    body = {"data": records}
     if pagination_key is not None:
         body["pagination_key"] = pagination_key
     return TransportResponse(200, body, {})
@@ -101,6 +101,54 @@ def test_single_page_fetch():
     assert result.duplicates_removed == 0
     assert transport.calls[0]["headers"]["x-api-key"] == TEST_KEY
     assert transport.calls[0]["params"] == {"date": "2024-01-09"}
+
+
+def test_daily_v2_abbreviated_fields_are_normalized():
+    raw = {
+        "Date": "2024-01-09",
+        "Code": "7203",
+        "O": 100.0,
+        "H": 105.0,
+        "L": 99.0,
+        "C": 103.0,
+        "Vo": 1000,
+        "AdjO": 100.0,
+        "AdjH": 105.0,
+        "AdjL": 99.0,
+        "AdjC": 103.0,
+        "AdjVo": 1000,
+        "AdjFactor": 1.0,
+    }
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_daily_bars("2024-01-09").records[0]
+    assert record["Open"] == 100.0
+    assert record["High"] == 105.0
+    assert record["Low"] == 99.0
+    assert record["Close"] == 103.0
+    assert record["AdjustmentClose"] == 103.0
+    assert record["AdjustmentFactor"] == 1.0
+
+
+def test_master_v2_abbreviated_fields_are_normalized():
+    raw = {"Date": "2024-01-09", "Code": "7203", "CoName": "トヨタ", "MktNm": "プライム"}
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_listed_info(date="2024-01-09").records[0]
+    assert record["CompanyName"] == "トヨタ"
+    assert record["Market"] == "プライム"
+
+
+def test_financial_v2_abbreviated_fields_are_normalized():
+    raw = {
+        "DiscDate": "2024-02-09",
+        "DiscNo": "SYN-7203-001",
+        "Code": "7203",
+        "DocType": "決算短信",
+    }
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_financial_summary(code="7203", date="2024-02-09").records[0]
+    assert record["DisclosedDate"] == "2024-02-09"
+    assert record["DisclosureNumber"] == "SYN-7203-001"
+    assert record["TypeOfDocument"] == "決算短信"
 
 
 def test_pagination_follows_key_until_absent():
