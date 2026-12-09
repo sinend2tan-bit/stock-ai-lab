@@ -20,6 +20,7 @@ from jquants_lab.client import (
     RateLimitError,
     TransportResponse,
     _NoRedirectHandler,
+    _extract_records,
     dedupe_records,
 )
 from jquants_lab.synthetic import make_daily_bars
@@ -82,6 +83,21 @@ def test_env_var_is_read_when_present():
 def test_config_rejects_blank_key_when_constructed_directly():
     with pytest.raises(MissingApiKeyError):
         JQuantsConfig(api_key="   ")
+
+
+def test_extract_records_rejects_non_object_entries():
+    with pytest.raises(JQuantsApiError, match="non-object record"):
+        _extract_records({"data": [None]}, "data")
+
+
+def test_dedupe_does_not_merge_records_with_blank_key_fields():
+    rows = [
+        {"Date": "", "Code": "", "Close": 100.0},
+        {"Date": "", "Code": "", "Close": 101.0},
+    ]
+    unique, duplicates = dedupe_records(rows, ("Date", "Code"))
+    assert duplicates == 0
+    assert len(unique) == 2
 
 
 def test_redirect_handler_refuses_to_forward_api_key():
@@ -175,6 +191,17 @@ def test_financial_v2_abbreviated_fields_are_normalized():
     assert record["TypeOfDocument"] == "決算短信"
 
 
+def test_repeated_numeric_pagination_key_raises():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport([
+        TransportResponse(200, {"data": bars, "pagination_key": 1}, {}),
+        TransportResponse(200, {"data": bars, "pagination_key": 1}, {}),
+    ])
+    client = make_client(transport)
+    with pytest.raises(PaginationError):
+        client.get_daily_bars("2024-01-09")
+
+
 def test_pagination_follows_key_until_absent():
     bars = make_daily_bars(days=2)
     half = len(bars) // 2
@@ -254,6 +281,18 @@ def test_429_respects_retry_after_header():
     client = make_client(transport, sleeper=waits.append)
     client.get_daily_bars("2024-01-09")
     assert waits == [5.0]
+
+
+def test_invalid_retry_after_falls_back_to_safe_default():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport([
+        TransportResponse(429, {}, {"Retry-After": "-1"}),
+        page(bars),
+    ])
+    client = make_client(transport, sleeper=waits.append)
+    client.get_daily_bars("2024-01-09")
+    assert waits == [60.0]
 
 
 def test_persistent_429_hard_stops_after_max_retries():
