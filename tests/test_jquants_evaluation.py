@@ -54,6 +54,18 @@ def test_chronological_split_embargo_drops_boundary_items():
     assert train  # train 側は embargo の影響を受けない
 
 
+def test_chronological_split_rejects_missing_label_end_date():
+    items = [{"date": date(2024, 1, 17), "label_end": None}]
+    with pytest.raises(ValueError, match="label_end_date_of must return a date"):
+        chronological_split(
+            items,
+            date_of=lambda item: item["date"],
+            label_end_date_of=lambda item: item["label_end"],
+            train_until=date(2024, 1, 19),
+            validation_until=date(2024, 1, 29),
+        )
+
+
 def test_chronological_split_rejects_reversed_bounds():
     with pytest.raises(ValueError):
         chronological_split(
