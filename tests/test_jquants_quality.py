@@ -33,6 +33,7 @@ def test_missing_and_null_fields_are_counted():
     report = validate_bars(bars)
     assert report.missing_field_counts.get("Code") == 1
     assert report.null_value_counts.get("Close") == 1
+    assert not report.is_clean
 
 
 def test_invalid_date_and_nonpositive_close():
@@ -42,6 +43,24 @@ def test_invalid_date_and_nonpositive_close():
     report = validate_bars(bars)
     assert report.invalid_date_count == 1
     assert report.nonpositive_close_count == 1
+    assert not report.is_clean
+
+
+def test_missing_raw_ohlc_field_is_not_clean():
+    bars = make_daily_bars(codes=("7203",), days=1)
+    del bars[0]["Open"]
+    report = validate_bars(bars)
+    assert report.missing_field_counts.get("Open") == 1
+    assert not report.has_raw_series
+    assert not report.is_clean
+
+
+def test_nonfinite_raw_price_is_not_clean():
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0]["Close"] = float("nan")
+    report = validate_bars(bars)
+    assert report.invalid_numeric_count == 1
+    assert not report.is_clean
 
 
 def test_inconsistent_ohlc_detected():
@@ -64,6 +83,7 @@ def test_out_of_order_detected():
     shuffled = [bars[1], bars[0], bars[2]]
     report = validate_bars(shuffled)
     assert report.out_of_order_count >= 1
+    assert not report.is_clean
 
 
 def test_financials_point_in_time_checks():
