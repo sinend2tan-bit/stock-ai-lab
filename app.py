@@ -431,7 +431,10 @@ def _scan_rows_from_csv(data_bytes):
 # 画面冒頭の要約表示。新しいデータ取得は行わず、既存の状態だけから作る。
 # 未実行のものは「0」と偽らず、「未実行／―」と表示する。
 st.markdown("#### 現在の状態")
-_summary_cols = st.columns(4)
+# iPad縦画面でも読みやすいよう、概要カードは2列×2行に分ける。
+_summary_row1 = st.columns(2)
+_summary_row2 = st.columns(2)
+_summary_cols = _summary_row1 + _summary_row2
 _summary_meta = st.session_state.get("scan_meta")
 _summary_ranked = st.session_state.get("scan_ranked") or []
 if _summary_meta:
@@ -568,7 +571,39 @@ with tab_overview:
         )
         show_all_watch = st.checkbox("一覧の全列を表示（本数を含む）", key="watchlist_show_all")
         display_table = table if show_all_watch else table.drop(columns=["本数"])
-        st.dataframe(display_table, width="stretch", hide_index=True)
+        watch_view = st.radio(
+            "ウォッチリストの表示形式", ["表", "カード"],
+            horizontal=True, key="watchlist_view_mode",
+            help="カード表示は1銘柄ずつ縦に並べます（iPad縦画面向け）。表示する値は表と同じです。",
+        )
+        if watch_view == "カード":
+            for _, row in display_table.iterrows():
+                with st.container(border=True):
+                    st.markdown(
+                        f"**{row.get('銘柄', '')} {row.get('会社名') or ''}**"
+                        f"（状態：{row.get('状態', '―')}）"
+                    )
+                    _card_cols = st.columns(2)
+                    _close = row.get("終値")
+                    _card_cols[0].metric(
+                        "終値", "―" if _close is None else f"{float(_close):,.3f}"
+                    )
+                    _card_cols[1].metric(
+                        budget.COLUMN_WITHIN, str(row.get(budget.COLUMN_WITHIN) or "―"),
+                        help="1単元が運用資金以内なら「○」です（日本株のみ）。",
+                    )
+                    st.write(
+                        f"データ最終日：{row.get('データ最終日') or '―'}"
+                        f" / 1単元：{row.get(budget.COLUMN_UNIT_COST)}"
+                    )
+                    st.write(
+                        f"短期：{row.get('短期', '―')} / 中期：{row.get('中期', '―')}"
+                        f" / 長期：{row.get('長期', '―')}"
+                    )
+                    if row.get("備考"):
+                        st.caption(str(row["備考"]))
+        else:
+            st.dataframe(display_table, width="stretch", hide_index=True)
         st.download_button(
             "一覧をCSVで保存",
             data=table.to_csv(index=False).encode("utf-8-sig"),
@@ -600,19 +635,84 @@ with tab_detail:
             else:
                 show_freshness(df, selected_symbol)
                 latest = df.iloc[-1]
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("最新終値（調整後）", f"{latest['Close']:.3f}")
-                c2.metric("RSI(14)", "—" if pd.isna(latest["RSI14"]) else f"{latest['RSI14']:.1f}")
-                c3.metric("EMA20", f"{latest['EMA20']:.3f}")
-                c4.metric("データ最終日", str(df.index[-1].date()))
-                fig = go.Figure()
-                fig.add_trace(go.Candlestick(
-                    x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="価格"
-                ))
-                fig.add_trace(go.Scatter(x=df.index, y=df["EMA20"], name="EMA20"))
-                fig.add_trace(go.Scatter(x=df.index, y=df["EMA50"], name="EMA50"))
-                fig.add_trace(go.Scatter(x=df.index, y=df["EMA200"], name="EMA200"))
-                fig.update_layout(height=500, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10))
+                # 主要数値は2列×2行（iPad縦画面で詰め込まない）。
+                _m_row1 = st.columns(2)
+                _m_row2 = st.columns(2)
+                _m_row1[0].metric("最新終値（調整後）", f"{latest['Close']:.3f}")
+                _m_row1[1].metric("データ最終日", str(df.index[-1].date()))
+                _m_row2[0].metric(
+                    "RSI(14)",
+                    "—" if pd.isna(latest["RSI14"]) else f"{latest['RSI14']:.1f}",
+                )
+                _macd = latest.get("MACD")
+                _macd_sig = latest.get("MACD_Signal")
+                _m_row2[1].metric(
+                    "MACD / Signal",
+                    "—" if _macd is None or pd.isna(_macd) else (
+                        f"{float(_macd):.3f} / "
+                        + ("—" if _macd_sig is None or pd.isna(_macd_sig)
+                           else f"{float(_macd_sig):.3f}")
+                    ),
+                )
+                st.caption(
+                    f"EMA5 {latest['EMA5']:.3f} / EMA20 {latest['EMA20']:.3f}"
+                    f" / EMA50 {latest['EMA50']:.3f} / EMA200 {latest['EMA200']:.3f}"
+                    "（計算済み指標の表示のみで、判定条件は変わりません）"
+                )
+                _chart_cols = st.columns(2)
+                show_ema = _chart_cols[0].checkbox(
+                    "EMAを表示", value=True, key="detail_show_ema"
+                )
+                show_sub = _chart_cols[1].checkbox(
+                    "RSI・MACDを表示", value=True, key="detail_show_subcharts"
+                )
+                if show_sub:
+                    from plotly.subplots import make_subplots
+
+                    fig = make_subplots(
+                        rows=3, cols=1, shared_xaxes=True,
+                        row_heights=[0.6, 0.2, 0.2], vertical_spacing=0.04,
+                        subplot_titles=("価格", "RSI(14)", "MACD"),
+                    )
+                    fig.add_trace(go.Candlestick(
+                        x=df.index, open=df["Open"], high=df["High"],
+                        low=df["Low"], close=df["Close"], name="価格",
+                    ), row=1, col=1)
+                    if show_ema:
+                        for _ema in ("EMA20", "EMA50", "EMA200"):
+                            fig.add_trace(go.Scatter(
+                                x=df.index, y=df[_ema], name=_ema,
+                            ), row=1, col=1)
+                    fig.add_trace(go.Scatter(
+                        x=df.index, y=df["RSI14"], name="RSI14",
+                    ), row=2, col=1)
+                    fig.add_hline(y=70, line_dash="dot", row=2, col=1)
+                    fig.add_hline(y=30, line_dash="dot", row=2, col=1)
+                    fig.add_trace(go.Scatter(
+                        x=df.index, y=df["MACD"], name="MACD",
+                    ), row=3, col=1)
+                    fig.add_trace(go.Scatter(
+                        x=df.index, y=df["MACD_Signal"], name="MACD Signal",
+                    ), row=3, col=1)
+                    fig.update_layout(
+                        height=700, xaxis_rangeslider_visible=False,
+                        margin=dict(l=10, r=10, t=40, b=10),
+                    )
+                else:
+                    fig = go.Figure()
+                    fig.add_trace(go.Candlestick(
+                        x=df.index, open=df["Open"], high=df["High"],
+                        low=df["Low"], close=df["Close"], name="価格",
+                    ))
+                    if show_ema:
+                        for _ema in ("EMA20", "EMA50", "EMA200"):
+                            fig.add_trace(go.Scatter(
+                                x=df.index, y=df[_ema], name=_ema,
+                            ))
+                    fig.update_layout(
+                        height=500, xaxis_rangeslider_visible=False,
+                        margin=dict(l=10, r=10, t=30, b=10),
+                    )
                 st.plotly_chart(fig, width="stretch")
                 if quality_blocks:
                     st.error("データ品質の問題があるため、短期・中期・長期のスコア判定を保留しています。")
@@ -620,10 +720,10 @@ with tab_detail:
                         st.write(f"• {reason}")
                 else:
                     results = analysis.assess_all(df)
-                    cols = st.columns(3)
-                    for col, horizon in zip(cols, ["短期", "中期", "長期"]):
+                    # 条件評価は時間軸ごとに縦に積む（iPad縦画面向け）。
+                    for horizon in ["短期", "中期", "長期"]:
                         result = results[horizon]
-                        with col:
+                        with st.container(border=True):
                             st.markdown(f"**{horizon}の条件評価**")
                             if result["available"]:
                                 st.metric("条件スコア", result["score"])
@@ -1036,6 +1136,10 @@ with tab_scan:
                 "この5社を銘柄コード欄に入れる", key="watchlist_apply",
                 on_click=_apply_symbols_preset, args=(_watch_codes, "日本株"),
             )
+        st.caption(
+            "気になる銘柄の行を選ぶと、その銘柄が「個別分析」タブの対象に"
+            "反映されます。選定理由と警告は表の下に表示されます。"
+        )
         st.dataframe(
             ranked_view, width="stretch", hide_index=True,
             on_select="rerun", selection_mode="single-row", key="scan_ranked_df",
@@ -1044,14 +1148,24 @@ with tab_scan:
         selected_rows = selection.get("rows") or []
         if selected_rows and selected_rows[0] < len(display_df):
             chosen = display_df.iloc[selected_rows[0]]
-            st.markdown(
-                f"**選択中：{chosen['コード']} {chosen['会社名']}**"
-                "（行を選ぶと「個別分析」タブの対象に反映されます）"
-            )
-            if chosen.get("選定理由"):
-                st.write(f"選定理由：{chosen['選定理由']}")
-            if chosen.get("警告・理由"):
-                st.write(f"警告・理由：{chosen['警告・理由']}")
+            with st.container(border=True):
+                st.markdown(
+                    f"**選択中：{chosen['コード']} {chosen['会社名']}**"
+                )
+                st.caption(
+                    "この銘柄は「個別分析」タブの対象に反映されます。"
+                    "タブを切り替えて、チャートと条件評価を確認してください。"
+                )
+                if chosen.get("選定理由"):
+                    st.markdown("**選定理由**")
+                    for _reason in str(chosen["選定理由"]).split(" / "):
+                        if _reason.strip():
+                            st.write(f"• {_reason.strip()}")
+                if chosen.get("警告・理由"):
+                    st.markdown("**警告・理由**")
+                    for _warn in str(chosen["警告・理由"]).split(" / "):
+                        if _warn.strip():
+                            st.warning(_warn.strip())
             chosen_code = str(chosen["コード"])
             if st.session_state.get("scan_detail_applied") != chosen_code:
                 st.session_state.scan_detail_applied = chosen_code
