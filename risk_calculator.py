@@ -5,7 +5,6 @@
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
-import math
 
 
 _UNIT_SHARES = {"JP": 100, "US": 1}
