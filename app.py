@@ -660,35 +660,35 @@ with tab_journal:
             min_value=0.0,
             value=float(budget_jpy) if _risk_market == "JP" else 0.0,
             step=1000.0 if _risk_market == "JP" else 10.0,
-            key="risk_capital_input",
+            key=f"risk_capital_input_{_risk_market}",
         )
         _risk_mode_label = st.radio(
             "許容損失の指定方法", ["金額", "資金に対する割合"],
-            horizontal=True, key="risk_mode_choice",
+            horizontal=True, key=f"risk_mode_choice_{_risk_market}",
         )
         if _risk_mode_label == "金額":
             _risk_value = st.number_input(
                 f"1回の許容損失額（{_risk_currency}）",
                 min_value=0.0, value=0.0, step=100.0,
-                key="risk_amount_input",
+                key=f"risk_amount_input_{_risk_market}",
             )
             _risk_mode = "amount"
         else:
             _risk_value = st.number_input(
                 "1回の許容損失率（%）",
                 min_value=0.0, max_value=100.0, value=1.0, step=0.1,
-                key="risk_percent_input",
+                key=f"risk_percent_input_{_risk_market}",
             )
             _risk_mode = "percent"
         _risk_entry = st.number_input(
             f"想定エントリー価格（{_risk_currency}）",
             min_value=0.0, value=0.0, step=0.1, format="%.3f",
-            key="risk_entry_input",
+            key=f"risk_entry_input_{_risk_market}",
         )
         _risk_stop = st.number_input(
             f"想定損切り価格（{_risk_currency}）",
             min_value=0.0, value=0.0, step=0.1, format="%.3f",
-            key="risk_stop_input",
+            key=f"risk_stop_input_{_risk_market}",
         )
         _risk_submitted = st.form_submit_button("購入可能株数を計算")
     if _risk_submitted:
