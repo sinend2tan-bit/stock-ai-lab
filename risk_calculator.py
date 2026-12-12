@@ -59,9 +59,11 @@ def calculate_position_size(
     risk_value: risk_modeに応じた金額または百分率
     すべての金額は市場の現地通貨建て。通貨換算は行わない。
     """
-    if market not in _UNIT_SHARES:
+    # 型検査を先に行う。unhashableな値（list/dict等）を辞書membershipで
+    # 判定するとTypeErrorになり、呼び出し側が想定するValueErrorにならない。
+    if not isinstance(market, str) or market not in _UNIT_SHARES:
         raise ValueError("市場はJPまたはUSを指定してください。")
-    if risk_mode not in ("amount", "percent"):
+    if not isinstance(risk_mode, str) or risk_mode not in ("amount", "percent"):
         raise ValueError("許容損失の指定方法が不正です。")
 
     capital_d = _decimal(capital, "運用資金")
