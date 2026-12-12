@@ -4,6 +4,7 @@
 手数料・税金・スリッページ・為替換算は含めない。
 """
 
+import math
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 
 
@@ -20,6 +21,21 @@ def _decimal(value, field):
     if not number.is_finite():
         raise ValueError(f"{field}は有限の数値で入力してください。")
     return number
+
+
+def _finite_float(value, field):
+    """Decimalをfloatへ変換する。範囲外（inf）・underflow（0化）は中止する。
+
+    呼び出し側はValueErrorだけを想定しているため、変換不能な大きさの
+    入力をinfや0として返さず、fail-closedで例外にする。
+    """
+    converted = float(value)
+    if not math.isfinite(converted) or (value != 0 and converted == 0):
+        raise ValueError(
+            f"{field}が計算可能な範囲を超えているため計算を中止しました。"
+            "入力値を見直してください。"
+        )
+    return converted
 
 
 def _floor_to_unit(quantity, unit):
@@ -99,12 +115,12 @@ def calculate_position_size(
         "market": market,
         "currency": "JPY" if market == "JP" else "USD",
         "unit_shares": unit,
-        "risk_budget": float(risk_budget),
-        "per_share_risk": float(per_share_risk),
+        "risk_budget": _finite_float(risk_budget, "許容損失"),
+        "per_share_risk": _finite_float(per_share_risk, "1株あたりリスク"),
         "risk_limited_shares": risk_limited_shares,
         "capital_limited_shares": capital_limited_shares,
         "shares": shares,
-        "purchase_cost": float(purchase_cost),
-        "expected_max_loss": float(expected_max_loss),
+        "purchase_cost": _finite_float(purchase_cost, "必要購入資金"),
+        "expected_max_loss": _finite_float(expected_max_loss, "想定最大損失"),
         "limiting_factor": limiting_factor,
     }
