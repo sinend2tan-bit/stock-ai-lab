@@ -153,3 +153,16 @@ def test_underflowing_per_share_risk_fails_closed_not_zero():
     # 1株あたりリスクがfloatで0に潰れる入力は中止する。
     with pytest.raises(ValueError, match="範囲"):
         calculate_position_size("US", 1, "amount", 1, "1e-400", "5e-401")
+
+
+@pytest.mark.parametrize("market", [[], {}, None, 123, b"JP", "jp", ""])
+def test_non_string_or_unknown_market_fails_closed_with_value_error(market):
+    # unhashableなmarketでTypeErrorではなくValueErrorになること。
+    with pytest.raises(ValueError, match="市場"):
+        calculate_position_size(market, 100_000, "amount", 2_000, 700, 680)
+
+
+@pytest.mark.parametrize("risk_mode", [[], {}, None, 123, b"amount", "AMOUNT", ""])
+def test_non_string_or_unknown_risk_mode_fails_closed_with_value_error(risk_mode):
+    with pytest.raises(ValueError, match="指定方法"):
+        calculate_position_size("JP", 100_000, risk_mode, 2_000, 700, 680)
