@@ -44,14 +44,22 @@ _MAX_QUANTITY = Decimal("1e18")
 
 
 def _floor_to_unit(quantity, unit):
+    """購入単位で切り下げた株数上限をDecimalのまま保持する。
+
+    非拘束側の商が非常に大きくても、intへ巨大変換せずに比較できる。
+    最終的に採用する拘束側の株数だけを上限検査してintへ変換する。
+    """
     if quantity <= 0:
-        return 0
-    if quantity > _MAX_QUANTITY:
-        raise ValueError(
-            "計算可能な範囲を超えているため計算を中止しました。"
-            "入力値を見直してください。"
-        )
-    return int((quantity / Decimal(unit)).to_integral_value(rounding=ROUND_FLOOR)) * unit
+        return Decimal(0)
+    return (
+        (quantity / Decimal(unit)).to_integral_value(rounding=ROUND_FLOOR)
+        * Decimal(unit)
+    )
+
+
+def _reported_share_limit(value):
+    """通常範囲は従来どおりint、巨大な非拘束側は正確なDecimalで返す。"""
+    return int(value) if value <= _MAX_QUANTITY else value
 
 
 def calculate_position_size(
@@ -104,7 +112,16 @@ def calculate_position_size(
         unit = _UNIT_SHARES[market]
         risk_limited_shares = _floor_to_unit(risk_budget / per_share_risk, unit)
         capital_limited_shares = _floor_to_unit(capital_d / entry_d, unit)
-        shares = min(risk_limited_shares, capital_limited_shares)
+        shares_decimal = min(risk_limited_shares, capital_limited_shares)
+
+        # 上限は実際に採用する拘束側の株数にだけ適用する。
+        # 非拘束側の巨大な商はDecimalのまま保持し、巨大intを生成しない。
+        if shares_decimal > _MAX_QUANTITY:
+            raise ValueError(
+                "計算可能な範囲を超えているため計算を中止しました。"
+                "入力値を見直してください。"
+            )
+        shares = int(shares_decimal)
 
         if shares <= 0:
             raise ValueError(
@@ -130,8 +147,8 @@ def calculate_position_size(
             "unit_shares": unit,
             "risk_budget": _finite_float(risk_budget, "許容損失"),
             "per_share_risk": _finite_float(per_share_risk, "1株あたりリスク"),
-            "risk_limited_shares": risk_limited_shares,
-            "capital_limited_shares": capital_limited_shares,
+            "risk_limited_shares": _reported_share_limit(risk_limited_shares),
+            "capital_limited_shares": _reported_share_limit(capital_limited_shares),
             "shares": shares,
             "purchase_cost": _finite_float(purchase_cost, "必要購入資金"),
             "expected_max_loss": _finite_float(expected_max_loss, "想定最大損失"),

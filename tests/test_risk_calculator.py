@@ -179,3 +179,39 @@ def test_huge_share_quotient_fails_closed_before_int_conversion():
     # 株数商が上限を超える入力は巨大int生成前に中止すること。
     with pytest.raises(ValueError, match="範囲"):
         calculate_position_size("US", "1e18", "amount", "1e18", "1e-10", "5e-11")
+
+
+@pytest.mark.parametrize(
+    ("market", "capital", "risk_value", "entry_price", "stop_price", "expected_shares", "limiting"),
+    [
+        # 米国株：許容損失側だけが巨大。資金側の100株で安全に拘束される。
+        ("US", 100, 100, 1, "0.99999999999999999999", 100, "運用資金"),
+        # 米国株：運用資金側だけが巨大。許容損失側の20株で安全に拘束される。
+        ("US", 1_000_000, "1e-12", "1e-13", "5e-14", 20, "許容損失"),
+        # 米国株：非拘束側が非常に大きくても、購入資金側の上限は999株。
+        ("US", 1_000, 10, "1.0000000000000000000000000001", 1, 999, "運用資金"),
+        # 日本株：許容損失側だけが巨大でも100株単位の資金上限を適用。
+        ("JP", 100_000, 100_000, 100, "99.99999999999999999999", 1_000, "運用資金"),
+        # 日本株：資金側だけが巨大でも100株単位の許容損失上限を適用。
+        ("JP", "1e21", 1_000, 100, 90, 100, "許容損失"),
+    ],
+)
+def test_nonbinding_huge_share_quotient_does_not_block_safe_result(
+    market, capital, risk_value, entry_price, stop_price, expected_shares, limiting
+):
+    result = calculate_position_size(
+        market, capital, "amount", risk_value, entry_price, stop_price
+    )
+    assert result["shares"] == expected_shares
+    assert result["limiting_factor"] == limiting
+    if limiting == "運用資金":
+        assert result["risk_limited_shares"] > result["capital_limited_shares"]
+    else:
+        assert result["capital_limited_shares"] > result["risk_limited_shares"]
+
+
+def test_both_binding_quotients_above_safe_limit_still_fail_closed():
+    with pytest.raises(ValueError, match="範囲"):
+        calculate_position_size(
+            "US", "1e18", "amount", "1e18", "1e-10", "5e-11"
+        )
