@@ -111,14 +111,16 @@ def test_jp_and_us_risk_inputs_survive_market_switch_round_trip(monkeypatch):
         "stop": 45.0,
     }
 
-    # 日本株側に入力してフォーム送信し、値を確定する。
+    # 計算ボタンを押さずに日本株側へ入力し、通常の再描画だけ行う。
     _set_inputs(at, "JP", jp_values)
-    _submit(at)
+    at.run(timeout=180)
+    assert not at.exception
 
-    # 米国株側に切り替え、別の値を入力して確定する。
+    # 計算ボタンを押さずに米国株へ切り替え、別の値を入力する。
     _switch_market(at, "米国株")
     _set_inputs(at, "US", us_values)
-    _submit(at)
+    at.run(timeout=180)
+    assert not at.exception
 
     # 日本株へ戻したとき、日本株の値が米国株の値に置き換わらず保持される。
     _switch_market(at, "日本株")
