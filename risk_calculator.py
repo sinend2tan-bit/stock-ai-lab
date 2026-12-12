@@ -5,7 +5,7 @@
 """
 
 import math
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+from decimal import Decimal, DecimalException, InvalidOperation, ROUND_FLOOR
 
 
 _UNIT_SHARES = {"JP": 100, "US": 1}
@@ -38,9 +38,19 @@ def _finite_float(value, field):
     return converted
 
 
+# int変換前に株数商の大きさを制限する。これを超える商は現実の注文単位を
+# 大きく超えており、巨大int生成による停滞を避けるため中止する。
+_MAX_QUANTITY = Decimal("1e18")
+
+
 def _floor_to_unit(quantity, unit):
     if quantity <= 0:
         return 0
+    if quantity > _MAX_QUANTITY:
+        raise ValueError(
+            "計算可能な範囲を超えているため計算を中止しました。"
+            "入力値を見直してください。"
+        )
     return int((quantity / Decimal(unit)).to_integral_value(rounding=ROUND_FLOOR)) * unit
 
 
@@ -78,51 +88,59 @@ def calculate_position_size(
     if stop_d >= entry_d:
         raise ValueError("現物買いでは損切り価格をエントリー価格より低くしてください。")
 
-    if risk_mode == "amount":
-        risk_budget = risk_d
-        if risk_budget <= 0:
-            raise ValueError("許容損失額は0より大きくしてください。")
-        if risk_budget > capital_d:
-            raise ValueError("許容損失額が運用資金を超えています。")
-    else:
-        if risk_d <= 0 or risk_d > 100:
-            raise ValueError("許容損失率は0%より大きく100%以下にしてください。")
-        risk_budget = capital_d * risk_d / Decimal("100")
+    try:
+        if risk_mode == "amount":
+            risk_budget = risk_d
+            if risk_budget <= 0:
+                raise ValueError("許容損失額は0より大きくしてください。")
+            if risk_budget > capital_d:
+                raise ValueError("許容損失額が運用資金を超えています。")
+        else:
+            if risk_d <= 0 or risk_d > 100:
+                raise ValueError("許容損失率は0%より大きく100%以下にしてください。")
+            risk_budget = capital_d * risk_d / Decimal("100")
 
-    per_share_risk = entry_d - stop_d
-    unit = _UNIT_SHARES[market]
-    risk_limited_shares = _floor_to_unit(risk_budget / per_share_risk, unit)
-    capital_limited_shares = _floor_to_unit(capital_d / entry_d, unit)
-    shares = min(risk_limited_shares, capital_limited_shares)
+        per_share_risk = entry_d - stop_d
+        unit = _UNIT_SHARES[market]
+        risk_limited_shares = _floor_to_unit(risk_budget / per_share_risk, unit)
+        capital_limited_shares = _floor_to_unit(capital_d / entry_d, unit)
+        shares = min(risk_limited_shares, capital_limited_shares)
 
-    if shares <= 0:
+        if shares <= 0:
+            raise ValueError(
+                "許容損失額または運用資金では購入単位を確保できません。"
+                "入力値を見直してください。"
+            )
+
+        purchase_cost = entry_d * shares
+        expected_max_loss = per_share_risk * shares
+        if purchase_cost > capital_d or expected_max_loss > risk_budget:
+            raise ValueError("安全条件を満たさないため計算を中止しました。")
+
+        if risk_limited_shares < capital_limited_shares:
+            limiting_factor = "許容損失"
+        elif capital_limited_shares < risk_limited_shares:
+            limiting_factor = "運用資金"
+        else:
+            limiting_factor = "許容損失・運用資金"
+
+        return {
+            "market": market,
+            "currency": "JPY" if market == "JP" else "USD",
+            "unit_shares": unit,
+            "risk_budget": _finite_float(risk_budget, "許容損失"),
+            "per_share_risk": _finite_float(per_share_risk, "1株あたりリスク"),
+            "risk_limited_shares": risk_limited_shares,
+            "capital_limited_shares": capital_limited_shares,
+            "shares": shares,
+            "purchase_cost": _finite_float(purchase_cost, "必要購入資金"),
+            "expected_max_loss": _finite_float(expected_max_loss, "想定最大損失"),
+            "limiting_factor": limiting_factor,
+        }
+    except DecimalException:
+        # Overflow等のDecimal例外を呼び出し側が想定するValueErrorへ変換し、
+        # 異常入力をfail-closedで中止する。
         raise ValueError(
-            "許容損失額または運用資金では購入単位を確保できません。"
+            "計算可能な範囲を超えているため計算を中止しました。"
             "入力値を見直してください。"
-        )
-
-    purchase_cost = entry_d * shares
-    expected_max_loss = per_share_risk * shares
-    if purchase_cost > capital_d or expected_max_loss > risk_budget:
-        raise ValueError("安全条件を満たさないため計算を中止しました。")
-
-    if risk_limited_shares < capital_limited_shares:
-        limiting_factor = "許容損失"
-    elif capital_limited_shares < risk_limited_shares:
-        limiting_factor = "運用資金"
-    else:
-        limiting_factor = "許容損失・運用資金"
-
-    return {
-        "market": market,
-        "currency": "JPY" if market == "JP" else "USD",
-        "unit_shares": unit,
-        "risk_budget": _finite_float(risk_budget, "許容損失"),
-        "per_share_risk": _finite_float(per_share_risk, "1株あたりリスク"),
-        "risk_limited_shares": risk_limited_shares,
-        "capital_limited_shares": capital_limited_shares,
-        "shares": shares,
-        "purchase_cost": _finite_float(purchase_cost, "必要購入資金"),
-        "expected_max_loss": _finite_float(expected_max_loss, "想定最大損失"),
-        "limiting_factor": limiting_factor,
-    }
+        ) from None
