@@ -215,3 +215,36 @@ def test_both_binding_quotients_above_safe_limit_still_fail_closed():
         calculate_position_size(
             "US", "1e18", "amount", "1e18", "1e-10", "5e-11"
         )
+
+
+def test_reported_share_limits_are_always_int_and_json_serializable():
+    import json
+
+    # 通常範囲: 両側とも正確なintで、頭打ちなし。
+    normal = calculate_position_size("JP", 1_000_000, "amount", 20_000, 1_000, 900)
+    assert type(normal["risk_limited_shares"]) is int
+    assert type(normal["capital_limited_shares"]) is int
+    assert normal["risk_limited_shares_capped"] is False
+    assert normal["capital_limited_shares_capped"] is False
+    json.dumps(normal)
+
+    # 許容損失側だけが巨大: int上限で頭打ちし、cappedで明示する。
+    risk_huge = calculate_position_size(
+        "US", 100, "amount", 100, 1, "0.99999999999999999999"
+    )
+    assert risk_huge["shares"] == 100
+    assert type(risk_huge["risk_limited_shares"]) is int
+    assert risk_huge["risk_limited_shares"] == 10**18
+    assert risk_huge["risk_limited_shares_capped"] is True
+    assert risk_huge["capital_limited_shares"] == 100
+    assert risk_huge["capital_limited_shares_capped"] is False
+    json.dumps(risk_huge)
+
+    # 運用資金側だけが巨大（日本株100株単位）: 同様に頭打ちを明示する。
+    capital_huge = calculate_position_size("JP", "1e21", "amount", 1_000, 100, 90)
+    assert capital_huge["shares"] == 100
+    assert type(capital_huge["capital_limited_shares"]) is int
+    assert capital_huge["capital_limited_shares"] == 10**18
+    assert capital_huge["capital_limited_shares_capped"] is True
+    assert capital_huge["risk_limited_shares_capped"] is False
+    json.dumps(capital_huge)
