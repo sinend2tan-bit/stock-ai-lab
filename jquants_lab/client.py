@@ -38,6 +38,7 @@ DEFAULT_BASE_URL = "https://api.jquants.com"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # Free プランは 5 リクエスト/分。429 のときは最低 1 分待つのが公式案内。
 DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
+MINIMUM_429_WAIT_SECONDS = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_PAGES = 10000
 
@@ -302,9 +303,16 @@ class JQuantsClient:
                     raise RateLimitError(
                         f"rate limited (429) after {retries} retries: path={path}"
                     )
-                wait = self._retry_after_seconds(response.headers)
-                if wait is None:
-                    wait = self._rate_limit_wait_seconds
+                retry_after = self._retry_after_seconds(response.headers)
+                # J-Quants official docs state that 429 responses do not include
+                # Retry-After and recommend waiting at least 60 seconds (about
+                # 120 seconds for certainty). Never let a shorter header or a
+                # caller override cause an early retry.
+                wait = max(
+                    MINIMUM_429_WAIT_SECONDS,
+                    self._rate_limit_wait_seconds,
+                    retry_after if retry_after is not None else 0.0,
+                )
                 self._sleeper(wait)
                 retries += 1
                 continue
