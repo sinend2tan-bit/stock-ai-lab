@@ -1,0 +1,110 @@
+"""現物株の許容損失額に基づくポジションサイズ計算。
+
+分析スコア・ランキング・候補選定には接続しない独立した純粋関数。
+手数料・税金・スリッページ・為替換算は含めない。
+"""
+
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+
+
+_UNIT_SHARES = {"JP": 100, "US": 1}
+
+
+def _decimal(value, field):
+    if value is None or isinstance(value, bool):
+        raise ValueError(f"{field}を正しく入力してください。")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(f"{field}を数値で入力してください。") from None
+    if not number.is_finite():
+        raise ValueError(f"{field}は有限の数値で入力してください。")
+    return number
+
+
+def _floor_to_unit(quantity, unit):
+    if quantity <= 0:
+        return 0
+    return int((quantity / Decimal(unit)).to_integral_value(rounding=ROUND_FLOOR)) * unit
+
+
+def calculate_position_size(
+    market,
+    capital,
+    risk_mode,
+    risk_value,
+    entry_price,
+    stop_price,
+):
+    """現物買い専用の株数・購入額・想定最大損失を計算する。
+
+    market: "JP"（100株単位）または "US"（1株単位）
+    risk_mode: "amount"（許容損失額）または "percent"（資金に対する割合）
+    risk_value: risk_modeに応じた金額または百分率
+    すべての金額は市場の現地通貨建て。通貨換算は行わない。
+    """
+    if market not in _UNIT_SHARES:
+        raise ValueError("市場はJPまたはUSを指定してください。")
+    if risk_mode not in ("amount", "percent"):
+        raise ValueError("許容損失の指定方法が不正です。")
+
+    capital_d = _decimal(capital, "運用資金")
+    risk_d = _decimal(risk_value, "許容損失")
+    entry_d = _decimal(entry_price, "エントリー価格")
+    stop_d = _decimal(stop_price, "損切り価格")
+
+    if capital_d <= 0:
+        raise ValueError("運用資金は0より大きくしてください。")
+    if entry_d <= 0 or stop_d <= 0:
+        raise ValueError("エントリー価格と損切り価格は0より大きくしてください。")
+    if stop_d >= entry_d:
+        raise ValueError("現物買いでは損切り価格をエントリー価格より低くしてください。")
+
+    if risk_mode == "amount":
+        risk_budget = risk_d
+        if risk_budget <= 0:
+            raise ValueError("許容損失額は0より大きくしてください。")
+        if risk_budget > capital_d:
+            raise ValueError("許容損失額が運用資金を超えています。")
+    else:
+        if risk_d <= 0 or risk_d > 100:
+            raise ValueError("許容損失率は0%より大きく100%以下にしてください。")
+        risk_budget = capital_d * risk_d / Decimal("100")
+
+    per_share_risk = entry_d - stop_d
+    unit = _UNIT_SHARES[market]
+    risk_limited_shares = _floor_to_unit(risk_budget / per_share_risk, unit)
+    capital_limited_shares = _floor_to_unit(capital_d / entry_d, unit)
+    shares = min(risk_limited_shares, capital_limited_shares)
+
+    if shares <= 0:
+        raise ValueError(
+            "許容損失額または運用資金では購入単位を確保できません。"
+            "入力値を見直してください。"
+        )
+
+    purchase_cost = entry_d * shares
+    expected_max_loss = per_share_risk * shares
+    if purchase_cost > capital_d or expected_max_loss > risk_budget:
+        raise ValueError("安全条件を満たさないため計算を中止しました。")
+
+    if risk_limited_shares < capital_limited_shares:
+        limiting_factor = "許容損失"
+    elif capital_limited_shares < risk_limited_shares:
+        limiting_factor = "運用資金"
+    else:
+        limiting_factor = "許容損失・運用資金"
+
+    return {
+        "market": market,
+        "currency": "JPY" if market == "JP" else "USD",
+        "unit_shares": unit,
+        "risk_budget": float(risk_budget),
+        "per_share_risk": float(per_share_risk),
+        "risk_limited_shares": risk_limited_shares,
+        "capital_limited_shares": capital_limited_shares,
+        "shares": shares,
+        "purchase_cost": float(purchase_cost),
+        "expected_max_loss": float(expected_max_loss),
+        "limiting_factor": limiting_factor,
+    }

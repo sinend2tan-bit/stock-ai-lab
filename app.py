@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import analysis
 import analysis_quality
 import budget
+import risk_calculator
 import data_quality
 import forward
 import scan
@@ -76,6 +77,23 @@ def company_name(symbol):
         return name
     return analysis.resolve_company_name(symbol, fetch_company_name(symbol))
 
+def _save_risk_inputs_before_market_change():
+    """市場切替前に、現在市場のリスク入力を非ウィジェット状態へ退避する。"""
+    previous_market = st.session_state.get("_risk_active_market", "JP")
+    for field in ("capital", "amount", "percent", "entry", "stop"):
+        widget_key = f"risk_{field}_input_{previous_market}"
+        if widget_key in st.session_state:
+            st.session_state[f"_risk_saved_{widget_key}"] = st.session_state[widget_key]
+    mode_key = f"risk_mode_choice_{previous_market}"
+    if mode_key in st.session_state:
+        st.session_state[f"_risk_saved_{mode_key}"] = st.session_state[mode_key]
+
+    selected_market = st.session_state.get("market_selector", "日本株")
+    st.session_state["_risk_active_market"] = (
+        "JP" if selected_market == "日本株" else "US"
+    )
+
+
 def _apply_pending_detail_symbol():
     """スキャン表で選んだ銘柄を、サイドバーの分析対象へ反映する。
 
@@ -111,7 +129,10 @@ with st.sidebar:
             "初期値（10万円）に戻ります。証券口座とは連動しません。"
         ),
     )
-    market = st.selectbox("市場", ["日本株", "米国株"])
+    market = st.selectbox(
+        "市場", ["日本株", "米国株"], key="market_selector",
+        on_change=_save_risk_inputs_before_market_change,
+    )
     default_symbols = WATCHLIST_JP if market == "日本株" else DEFAULT_US
     if market == "日本株":
         st.caption("銘柄プリセット（押すと銘柄コード欄が置き換わります）")
@@ -744,6 +765,99 @@ with tab_detail:
 
 with tab_journal:
     st.subheader("仮想売買メモ")
+
+    st.markdown("#### 売買リスク計算（現物買い専用）")
+    _risk_market = "JP" if market == "日本株" else "US"
+    # 市場切替で非表示になったウィジェットはStreamlitによりstateから
+    # 消去されるため、切替コールバックで退避した値を再表示前に復元する。
+    for _field in ("capital", "amount", "percent", "entry", "stop"):
+        _widget_key = f"risk_{_field}_input_{_risk_market}"
+        _saved_key = f"_risk_saved_{_widget_key}"
+        if _widget_key not in st.session_state and _saved_key in st.session_state:
+            st.session_state[_widget_key] = st.session_state[_saved_key]
+    _mode_key = f"risk_mode_choice_{_risk_market}"
+    _saved_mode_key = f"_risk_saved_{_mode_key}"
+    if _mode_key not in st.session_state and _saved_mode_key in st.session_state:
+        st.session_state[_mode_key] = st.session_state[_saved_mode_key]
+    _risk_currency = "円" if _risk_market == "JP" else "米ドル"
+    st.caption(
+        f"市場設定に合わせた{_risk_currency}建てで計算します。"
+        "日本株は100株単位、米国株は1株単位です。信用取引・空売り・レバレッジ・"
+        "為替換算は対象外です。証券口座や注文とは連動しません。"
+    )
+    _risk_capital = st.number_input(
+        f"運用資金（{_risk_currency}）",
+        min_value=0.0,
+        value=float(budget_jpy) if _risk_market == "JP" else 0.0,
+        step=1000.0 if _risk_market == "JP" else 10.0,
+        key=f"risk_capital_input_{_risk_market}",
+    )
+    _risk_mode_label = st.radio(
+        "許容損失の指定方法", ["金額", "資金に対する割合"],
+        horizontal=True, key=f"risk_mode_choice_{_risk_market}",
+    )
+    if _risk_mode_label == "金額":
+        _risk_value = st.number_input(
+            f"1回の許容損失額（{_risk_currency}）",
+            min_value=0.0, value=0.0, step=100.0,
+            key=f"risk_amount_input_{_risk_market}",
+        )
+        _risk_mode = "amount"
+    else:
+        _risk_value = st.number_input(
+            "1回の許容損失率（%）",
+            min_value=0.0, max_value=100.0, value=1.0, step=0.1,
+            key=f"risk_percent_input_{_risk_market}",
+        )
+        _risk_mode = "percent"
+    _risk_entry = st.number_input(
+        f"想定エントリー価格（{_risk_currency}）",
+        min_value=0.0, value=0.0, step=0.1, format="%.3f",
+        key=f"risk_entry_input_{_risk_market}",
+    )
+    _risk_stop = st.number_input(
+        f"想定損切り価格（{_risk_currency}）",
+        min_value=0.0, value=0.0, step=0.1, format="%.3f",
+        key=f"risk_stop_input_{_risk_market}",
+    )
+    _risk_submitted = st.button(
+        "購入可能株数を計算", key=f"risk_calculate_{_risk_market}"
+    )
+    if _risk_submitted:
+        try:
+            _risk_result = risk_calculator.calculate_position_size(
+                market=_risk_market,
+                capital=_risk_capital,
+                risk_mode=_risk_mode,
+                risk_value=_risk_value,
+                entry_price=_risk_entry,
+                stop_price=_risk_stop,
+            )
+        except ValueError as _risk_error:
+            st.error(str(_risk_error))
+        else:
+            st.metric("計算上の最大購入株数", f"{_risk_result['shares']:,} 株")
+            _risk_cols = st.columns(2)
+            _risk_cols[0].metric(
+                f"必要購入資金（{_risk_currency}）",
+                f"{_risk_result['purchase_cost']:,.2f}",
+            )
+            _risk_cols[1].metric(
+                f"想定最大損失（{_risk_currency}）",
+                f"{_risk_result['expected_max_loss']:,.2f}",
+            )
+            st.caption(
+                f"1株あたりリスク：{_risk_result['per_share_risk']:,.3f} "
+                f"{_risk_currency} / 計算上の許容損失："
+                f"{_risk_result['risk_budget']:,.2f} {_risk_currency} / "
+                f"制約要因：{_risk_result['limiting_factor']}"
+            )
+    st.caption(
+        "注意：手数料・税金・スリッページ・為替変動は含みません。"
+        "損切り価格で必ず約定する保証はなく、実際の損失は計算値を超える可能性があります。"
+        "計算結果は参考値であり、注文は行いません。"
+    )
+
     st.write("仮想の売買を記録するメモです（実際の注文はしません）。メモはこの画面を開いている間だけ保持され、画面を閉じると消えます。CSVで保存してください。")
     if "journal" not in st.session_state:
         st.session_state.journal = pd.DataFrame(columns=[
