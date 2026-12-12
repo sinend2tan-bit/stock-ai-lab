@@ -272,7 +272,7 @@ def test_429_then_success_waits_and_retries():
     assert waits == [60.0]  # 既定の待機 (Free は最低1分待つ)
 
 
-def test_429_respects_retry_after_header():
+def test_429_short_retry_after_cannot_reduce_minimum_wait():
     bars = make_daily_bars(days=1)
     waits = []
     transport = FakeTransport(
@@ -280,7 +280,27 @@ def test_429_respects_retry_after_header():
     )
     client = make_client(transport, sleeper=waits.append)
     client.get_daily_bars("2024-01-09")
-    assert waits == [5.0]
+    assert waits == [60.0]
+
+
+def test_429_respects_retry_after_when_longer_than_minimum():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport(
+        [TransportResponse(429, {}, {"Retry-After": "120"}), page(bars)]
+    )
+    client = make_client(transport, sleeper=waits.append)
+    client.get_daily_bars("2024-01-09")
+    assert waits == [120.0]
+
+
+def test_429_custom_wait_cannot_reduce_official_minimum():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport([TransportResponse(429, {}, {}), page(bars)])
+    client = make_client(transport, sleeper=waits.append, rate_limit_wait_seconds=5.0)
+    client.get_daily_bars("2024-01-09")
+    assert waits == [60.0]
 
 
 def test_invalid_retry_after_falls_back_to_safe_default():
