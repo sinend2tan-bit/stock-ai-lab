@@ -92,3 +92,64 @@ def test_japan_capital_limit_rounds_down_to_lot():
     assert result["shares"] == 100
     assert result["purchase_cost"] == 100_000
     assert result["expected_max_loss"] == 10_000
+
+
+def test_percent_mode_allows_exactly_100_percent():
+    result = calculate_position_size("US", 10_000, "percent", 100, 100, 90)
+    assert result["risk_budget"] == 10_000
+    assert result["shares"] == 100
+    assert result["limiting_factor"] == "運用資金"
+
+
+def test_both_limits_binding_is_reported():
+    result = calculate_position_size("US", 1_000, "amount", 100, 100, 90)
+    assert result["risk_limited_shares"] == 10
+    assert result["capital_limited_shares"] == 10
+    assert result["limiting_factor"] == "許容損失・運用資金"
+
+
+def test_japan_fractional_prices_round_down_to_lot():
+    # 1株あたりリスク32.5円、許容損失3,250円でちょうど100株。
+    # 資金100,000円でも200株（142,500円）は買えないため両制約が一致する。
+    result = calculate_position_size("JP", 100_000, "amount", 3_250, 712.5, 680)
+    assert result["shares"] == 100
+    assert result["purchase_cost"] == 71_250
+    assert result["expected_max_loss"] == 3_250
+    assert result["limiting_factor"] == "許容損失・運用資金"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"capital": True},
+        {"capital": None},
+        {"capital": "abc"},
+        {"capital": ""},
+        {"entry_price": None},
+        {"stop_price": 110},  # 損切りがエントリーより高い（方向不整合）
+    ],
+)
+def test_non_numeric_and_direction_inputs_fail_closed(kwargs):
+    values = {
+        "market": "US",
+        "capital": 10_000,
+        "risk_mode": "amount",
+        "risk_value": 100,
+        "entry_price": 100,
+        "stop_price": 90,
+    }
+    values.update(kwargs)
+    with pytest.raises(ValueError):
+        calculate_position_size(**values)
+
+
+def test_out_of_float_range_input_fails_closed_not_inf():
+    # floatへ変換できない大きさの入力でinfを返さず中止する。
+    with pytest.raises(ValueError, match="範囲"):
+        calculate_position_size("US", "1e400", "percent", 100, 100, 90)
+
+
+def test_underflowing_per_share_risk_fails_closed_not_zero():
+    # 1株あたりリスクがfloatで0に潰れる入力は中止する。
+    with pytest.raises(ValueError, match="範囲"):
+        calculate_position_size("US", 1, "amount", 1, "1e-400", "5e-401")
