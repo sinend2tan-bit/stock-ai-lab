@@ -685,43 +685,44 @@ with tab_journal:
         "日本株は100株単位、米国株は1株単位です。信用取引・空売り・レバレッジ・"
         "為替換算は対象外です。証券口座や注文とは連動しません。"
     )
-    with st.form("position_risk_form"):
-        _risk_capital = st.number_input(
-            f"運用資金（{_risk_currency}）",
-            min_value=0.0,
-            value=float(budget_jpy) if _risk_market == "JP" else 0.0,
-            step=1000.0 if _risk_market == "JP" else 10.0,
-            key=f"risk_capital_input_{_risk_market}",
+    _risk_capital = st.number_input(
+        f"運用資金（{_risk_currency}）",
+        min_value=0.0,
+        value=float(budget_jpy) if _risk_market == "JP" else 0.0,
+        step=1000.0 if _risk_market == "JP" else 10.0,
+        key=f"risk_capital_input_{_risk_market}",
+    )
+    _risk_mode_label = st.radio(
+        "許容損失の指定方法", ["金額", "資金に対する割合"],
+        horizontal=True, key=f"risk_mode_choice_{_risk_market}",
+    )
+    if _risk_mode_label == "金額":
+        _risk_value = st.number_input(
+            f"1回の許容損失額（{_risk_currency}）",
+            min_value=0.0, value=0.0, step=100.0,
+            key=f"risk_amount_input_{_risk_market}",
         )
-        _risk_mode_label = st.radio(
-            "許容損失の指定方法", ["金額", "資金に対する割合"],
-            horizontal=True, key=f"risk_mode_choice_{_risk_market}",
+        _risk_mode = "amount"
+    else:
+        _risk_value = st.number_input(
+            "1回の許容損失率（%）",
+            min_value=0.0, max_value=100.0, value=1.0, step=0.1,
+            key=f"risk_percent_input_{_risk_market}",
         )
-        if _risk_mode_label == "金額":
-            _risk_value = st.number_input(
-                f"1回の許容損失額（{_risk_currency}）",
-                min_value=0.0, value=0.0, step=100.0,
-                key=f"risk_amount_input_{_risk_market}",
-            )
-            _risk_mode = "amount"
-        else:
-            _risk_value = st.number_input(
-                "1回の許容損失率（%）",
-                min_value=0.0, max_value=100.0, value=1.0, step=0.1,
-                key=f"risk_percent_input_{_risk_market}",
-            )
-            _risk_mode = "percent"
-        _risk_entry = st.number_input(
-            f"想定エントリー価格（{_risk_currency}）",
-            min_value=0.0, value=0.0, step=0.1, format="%.3f",
-            key=f"risk_entry_input_{_risk_market}",
-        )
-        _risk_stop = st.number_input(
-            f"想定損切り価格（{_risk_currency}）",
-            min_value=0.0, value=0.0, step=0.1, format="%.3f",
-            key=f"risk_stop_input_{_risk_market}",
-        )
-        _risk_submitted = st.form_submit_button("購入可能株数を計算")
+        _risk_mode = "percent"
+    _risk_entry = st.number_input(
+        f"想定エントリー価格（{_risk_currency}）",
+        min_value=0.0, value=0.0, step=0.1, format="%.3f",
+        key=f"risk_entry_input_{_risk_market}",
+    )
+    _risk_stop = st.number_input(
+        f"想定損切り価格（{_risk_currency}）",
+        min_value=0.0, value=0.0, step=0.1, format="%.3f",
+        key=f"risk_stop_input_{_risk_market}",
+    )
+    _risk_submitted = st.button(
+        "購入可能株数を計算", key=f"risk_calculate_{_risk_market}"
+    )
     if _risk_submitted:
         try:
             _risk_result = risk_calculator.calculate_position_size(
