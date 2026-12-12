@@ -77,6 +77,23 @@ def company_name(symbol):
         return name
     return analysis.resolve_company_name(symbol, fetch_company_name(symbol))
 
+def _save_risk_inputs_before_market_change():
+    """市場切替前に、現在市場のリスク入力を非ウィジェット状態へ退避する。"""
+    previous_market = st.session_state.get("_risk_active_market", "JP")
+    for field in ("capital", "amount", "percent", "entry", "stop"):
+        widget_key = f"risk_{field}_input_{previous_market}"
+        if widget_key in st.session_state:
+            st.session_state[f"_risk_saved_{widget_key}"] = st.session_state[widget_key]
+    mode_key = f"risk_mode_choice_{previous_market}"
+    if mode_key in st.session_state:
+        st.session_state[f"_risk_saved_{mode_key}"] = st.session_state[mode_key]
+
+    selected_market = st.session_state.get("market_selector", "日本株")
+    st.session_state["_risk_active_market"] = (
+        "JP" if selected_market == "日本株" else "US"
+    )
+
+
 def _apply_pending_detail_symbol():
     """スキャン表で選んだ銘柄を、サイドバーの分析対象へ反映する。
 
@@ -112,7 +129,10 @@ with st.sidebar:
             "初期値（10万円）に戻ります。証券口座とは連動しません。"
         ),
     )
-    market = st.selectbox("市場", ["日本株", "米国株"])
+    market = st.selectbox(
+        "市場", ["日本株", "米国株"], key="market_selector",
+        on_change=_save_risk_inputs_before_market_change,
+    )
     default_symbols = WATCHLIST_JP if market == "日本株" else DEFAULT_US
     if market == "日本株":
         st.caption("銘柄プリセット（押すと銘柄コード欄が置き換わります）")
@@ -648,6 +668,17 @@ with tab_journal:
 
     st.markdown("#### 売買リスク計算（現物買い専用）")
     _risk_market = "JP" if market == "日本株" else "US"
+    # 市場切替で非表示になったウィジェットはStreamlitによりstateから
+    # 消去されるため、切替コールバックで退避した値を再表示前に復元する。
+    for _field in ("capital", "amount", "percent", "entry", "stop"):
+        _widget_key = f"risk_{_field}_input_{_risk_market}"
+        _saved_key = f"_risk_saved_{_widget_key}"
+        if _widget_key not in st.session_state and _saved_key in st.session_state:
+            st.session_state[_widget_key] = st.session_state[_saved_key]
+    _mode_key = f"risk_mode_choice_{_risk_market}"
+    _saved_mode_key = f"_risk_saved_{_mode_key}"
+    if _mode_key not in st.session_state and _saved_mode_key in st.session_state:
+        st.session_state[_mode_key] = st.session_state[_saved_mode_key]
     _risk_currency = "円" if _risk_market == "JP" else "米ドル"
     st.caption(
         f"市場設定に合わせた{_risk_currency}建てで計算します。"
