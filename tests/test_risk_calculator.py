@@ -166,3 +166,16 @@ def test_non_string_or_unknown_market_fails_closed_with_value_error(market):
 def test_non_string_or_unknown_risk_mode_fails_closed_with_value_error(risk_mode):
     with pytest.raises(ValueError, match="指定方法"):
         calculate_position_size("JP", 100_000, risk_mode, 2_000, 700, 680)
+
+
+@pytest.mark.parametrize("capital", ["1e999999", "1e1000000", "1e999999999"])
+def test_decimal_overflow_input_fails_closed_with_value_error(capital):
+    # Decimal演算のOverflowを漏らさずValueErrorで中止すること。
+    with pytest.raises(ValueError, match="範囲"):
+        calculate_position_size("JP", capital, "percent", 10, 100, 90)
+
+
+def test_huge_share_quotient_fails_closed_before_int_conversion():
+    # 株数商が上限を超える入力は巨大int生成前に中止すること。
+    with pytest.raises(ValueError, match="範囲"):
+        calculate_position_size("US", "1e18", "amount", "1e18", "1e-10", "5e-11")
