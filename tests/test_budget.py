@@ -102,3 +102,41 @@ def test_top_affordable_empty_when_none_affordable():
     ]
     assert budget.top_affordable(rows, 100_000) == []
     assert budget.top_affordable([], 100_000) == []
+
+
+def test_budget_rejects_bool_and_huge_int_without_raising():
+    # boolは数値として扱わない（risk_calculatorと同じ型契約）
+    assert budget.unit_cost_jp(True) is None
+    assert budget.affordable_units(True, 110.0) is None
+    assert budget.affordable_units(100_000, True) is None
+    # floatへ変換できない巨大intは例外でなくNone
+    assert budget.unit_cost_jp(10**10000) is None
+    assert budget.affordable_units(10**10000, 110.0) is None
+
+
+def test_unit_cost_jp_never_returns_inf():
+    # 有限な終値でも100倍でinfになる場合はNone
+    assert budget.unit_cost_jp(1e308) is None
+    assert budget.within_budget(100_000, 1e308) is None
+    rows = budget.with_budget_columns([{"終値": 1e308}], 100_000)
+    assert rows[0][budget.COLUMN_UNIT_COST] is None
+    assert rows[0][budget.COLUMN_UNITS] is None
+    assert rows[0][budget.COLUMN_WITHIN] is None
+
+
+def test_affordable_units_huge_quotient_is_none_not_exception():
+    # 商がinfになる組み合わせでもOverflowErrorにしない
+    assert budget.affordable_units(1e308, 1e-300) is None
+    # 上限（1e18単元）を超える商は巨大intでなくNone、境界内は通常どおり
+    assert budget.affordable_units(1e308, 100.0) is None
+    assert budget.affordable_units(10**20, 100.0) == 10**16
+
+
+def test_top_affordable_rejects_invalid_limit():
+    rows = [{"終値": 100.0}] * 5
+    assert budget.top_affordable(rows, 100_000, limit=-1) == []
+    assert budget.top_affordable(rows, 100_000, limit=2.5) == []
+    assert budget.top_affordable(rows, 100_000, limit=True) == []
+    assert budget.top_affordable(rows, 100_000, limit=None) == []
+    assert budget.top_affordable(rows, 100_000, limit=0) == []
+    assert len(budget.top_affordable(rows, 100_000, limit=2)) == 2

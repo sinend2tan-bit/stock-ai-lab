@@ -6,9 +6,14 @@
 """
 
 import math
+from numbers import Integral
 
 # 日本株の1単元あたりの株数
 UNIT_SHARES_JP = 100
+
+# 買える単元数の報告上限。これを超える商は表示用計算の範囲外として
+# None（計算できない）にし、巨大intやinfを返さない。
+_MAX_UNITS = 10**18
 
 # スキャン表に追加する予算列の名前
 COLUMN_UNIT_COST = "1単元（100株）"
@@ -18,11 +23,11 @@ COLUMN_UNITS = "買える単元数"
 
 def _as_finite_float(value):
     """数値として解釈できて有限なら float、そうでなければ None を返す。"""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(number):
         return None
@@ -34,7 +39,11 @@ def unit_cost_jp(close):
     price = _as_finite_float(close)
     if price is None or price <= 0:
         return None
-    return price * UNIT_SHARES_JP
+    cost = price * UNIT_SHARES_JP
+    # 有限な終値でも100倍でinfになり得る。infを表示・保存へ渡さない。
+    if not math.isfinite(cost):
+        return None
+    return cost
 
 
 def affordable_units(budget, close):
@@ -43,7 +52,12 @@ def affordable_units(budget, close):
     amount = _as_finite_float(budget)
     if cost is None or amount is None or amount < 0:
         return None
-    return int(amount // cost)
+    units = amount // cost
+    # 商がinf（int変換で例外）や上限超（巨大int）になる場合は
+    # 頭打ちで誤表示せず、計算できないものとしてNoneにする。
+    if not math.isfinite(units) or units > _MAX_UNITS:
+        return None
+    return int(units)
 
 
 def within_budget(budget, close):
@@ -89,8 +103,10 @@ def top_affordable(rows, budget, limit=WATCHLIST_LIMIT):
 
     予算列を付けた新しい行のリストを返す。元の行は変更しない。
     順位付けは呼び出し側の順序（スキャンのランキング順）のままで、
-    ここで並べ替えはしない。
+    ここで並べ替えはしない。limitが0以上の整数でない場合は空リスト。
     """
+    if isinstance(limit, bool) or not isinstance(limit, Integral) or limit < 0:
+        return []
     enriched = with_budget_columns(rows, budget)
     affordable = [row for row in enriched if row.get(COLUMN_UNITS) not in (None, 0)]
     return affordable[:limit]
