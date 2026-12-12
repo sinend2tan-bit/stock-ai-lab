@@ -133,3 +133,34 @@ def test_scan_guidance_to_detail(monkeypatch):
     captions = "\n".join(c.value for c in at.caption)
     assert "個別分析" in captions
     assert "行を選ぶ" in captions
+
+
+def test_scan_dataframe_row_selection_updates_detail_symbol(monkeypatch):
+    """選択イベントが個別分析の対象銘柄へ反映されることを確認する。"""
+    _mock_successful_fetch(monkeypatch)
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["scan_ranked"] = [{
+        "区分": "ランキング", "順位": 1, "コード": "1000.T",
+        "会社名": "テスト株", "業種": "テスト", "中期スコア": 4,
+        "中期ラベル": "強い", "短期スコア": 3, "短期ラベル": "強い",
+        "長期スコア": 1, "長期ラベル": "やや強い", "終値": 110.0,
+        "選定理由": "中期条件 / 出来高", "警告・理由": "",
+        "データ最終日": "2026-10-19", "本数": 300, "取得日時": SCAN_ID,
+    }]
+    at.session_state["scan_excluded"] = []
+    at.session_state["scan_meta"] = {
+        "実行日時": SCAN_ID, "対象銘柄数": 1, "ランキング件数": 1,
+        "参考外件数": 0, "取得期間": "2y",
+    }
+    at.session_state["scan_frames"] = {}
+    # AppTestではブラウザ上の行クリックを再現できないため、
+    # Streamlitが定義するDataframeStateと同じselection stateを注入する。
+    at.session_state["scan_ranked_df"] = {"selection": {"rows": [0]}}
+
+    at.run(timeout=180)
+    assert not at.exception
+    assert at.session_state["selected_symbol_日本株"] == "1000.T"
+    detail_selector = next(
+        item for item in at.selectbox if item.label == "詳しく分析する銘柄"
+    )
+    assert detail_selector.value == "1000.T"
