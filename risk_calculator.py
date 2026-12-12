@@ -58,8 +58,17 @@ def _floor_to_unit(quantity, unit):
 
 
 def _reported_share_limit(value):
-    """通常範囲は従来どおりint、巨大な非拘束側は正確なDecimalで返す。"""
-    return int(value) if value <= _MAX_QUANTITY else value
+    """報告用の株数上限を常にintで返し、頭打ちしたかどうかも返す。
+
+    非拘束側の商が上限を超える場合、正確値をDecimalで返すと通常値の
+    intと型が混在し、結果dict全体がJSON化できなくなる。巨大intへの
+    変換も避けるため、上限値で頭打ちにして capped=True で明示する。
+    拘束側（実際に採用する株数）は上限以下であることが別途保証される
+    ため、頭打ちが起きるのは非拘束側の報告値だけである。
+    """
+    if value <= _MAX_QUANTITY:
+        return int(value), False
+    return int(_MAX_QUANTITY), True
 
 
 def calculate_position_size(
@@ -76,6 +85,11 @@ def calculate_position_size(
     risk_mode: "amount"（許容損失額）または "percent"（資金に対する割合）
     risk_value: risk_modeに応じた金額または百分率
     すべての金額は市場の現地通貨建て。通貨換算は行わない。
+
+    返却dictの値はすべてJSON化可能な型（str/int/float/bool）で返す。
+    risk_limited_shares / capital_limited_shares は常にintであり、
+    非拘束側の正確値が上限（1e18）を超える場合は上限値で頭打ちにし、
+    対応する *_capped が True になる（拘束側では起こらない）。
     """
     # 型検査を先に行う。unhashableな値（list/dict等）を辞書membershipで
     # 判定するとTypeErrorになり、呼び出し側が想定するValueErrorにならない。
@@ -141,14 +155,20 @@ def calculate_position_size(
         else:
             limiting_factor = "許容損失・運用資金"
 
+        risk_reported, risk_capped = _reported_share_limit(risk_limited_shares)
+        capital_reported, capital_capped = _reported_share_limit(
+            capital_limited_shares
+        )
         return {
             "market": market,
             "currency": "JPY" if market == "JP" else "USD",
             "unit_shares": unit,
             "risk_budget": _finite_float(risk_budget, "許容損失"),
             "per_share_risk": _finite_float(per_share_risk, "1株あたりリスク"),
-            "risk_limited_shares": _reported_share_limit(risk_limited_shares),
-            "capital_limited_shares": _reported_share_limit(capital_limited_shares),
+            "risk_limited_shares": risk_reported,
+            "risk_limited_shares_capped": risk_capped,
+            "capital_limited_shares": capital_reported,
+            "capital_limited_shares_capped": capital_capped,
             "shares": shares,
             "purchase_cost": _finite_float(purchase_cost, "必要購入資金"),
             "expected_max_loss": _finite_float(expected_max_loss, "想定最大損失"),
