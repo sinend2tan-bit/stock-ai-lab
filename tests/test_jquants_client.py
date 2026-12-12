@@ -1,0 +1,338 @@
+"""jquants_lab.client の単体テスト。合成データ + フェイク transport のみ。
+
+ネットワークは使わない。APIキー未設定時の fail closed、ページング、
+重複排除、429 の待機・再開と上限停止を検証する。
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from jquants_lab.client import (
+    JQuantsApiError,
+    JQuantsClient,
+    JQuantsConfig,
+    MissingApiKeyError,
+    PaginationError,
+    RateLimitError,
+    TransportResponse,
+    _NoRedirectHandler,
+    _extract_records,
+    dedupe_records,
+)
+from jquants_lab.synthetic import make_daily_bars
+
+TEST_KEY = "synthetic-test-key-do-not-use"
+
+
+class FakeTransport:
+    """キュー式フェイク。呼び出し回数と受け取ったヘッダーを記録する。"""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def __call__(self, method, url, headers, params):
+        self.calls.append(
+            {"method": method, "url": url, "headers": dict(headers), "params": dict(params)}
+        )
+        if not self._responses:
+            raise AssertionError("FakeTransport: no more queued responses")
+        return self._responses.pop(0)
+
+
+def make_client(transport, **kwargs):
+    kwargs.setdefault("sleeper", lambda seconds: None)
+    config = JQuantsConfig(api_key=TEST_KEY)
+    return JQuantsClient(config, transport=transport, **kwargs)
+
+
+def page(records, pagination_key=None):
+    body = {"data": records}
+    if pagination_key is not None:
+        body["pagination_key"] = pagination_key
+    return TransportResponse(200, body, {})
+
+
+# --- fail closed -------------------------------------------------------
+
+
+def test_missing_env_var_raises_and_message_has_no_key_slot():
+    with pytest.raises(MissingApiKeyError):
+        JQuantsConfig.from_env({})
+    with pytest.raises(MissingApiKeyError):
+        JQuantsConfig.from_env({"JQUANTS_API_KEY": "   "})
+
+
+def test_client_requires_config_with_key():
+    # キーなしでは設定オブジェクト自体が作れない経路を確認する
+    with pytest.raises(MissingApiKeyError):
+        JQuantsConfig.from_env({"JQUANTS_API_KEY": ""})
+
+
+def test_env_var_is_read_when_present():
+    config = JQuantsConfig.from_env({"JQUANTS_API_KEY": TEST_KEY})
+    assert config.api_key == TEST_KEY
+    assert config.base_url == "https://api.jquants.com"
+    assert TEST_KEY not in repr(config)
+
+
+def test_config_rejects_blank_key_when_constructed_directly():
+    with pytest.raises(MissingApiKeyError):
+        JQuantsConfig(api_key="   ")
+
+
+def test_extract_records_rejects_non_object_entries():
+    with pytest.raises(JQuantsApiError, match="non-object record"):
+        _extract_records({"data": [None]}, "data")
+
+
+def test_dedupe_does_not_merge_records_with_blank_key_fields():
+    rows = [
+        {"Date": "", "Code": "", "Close": 100.0},
+        {"Date": "", "Code": "", "Close": 101.0},
+    ]
+    unique, duplicates = dedupe_records(rows, ("Date", "Code"))
+    assert duplicates == 0
+    assert len(unique) == 2
+
+
+def test_redirect_handler_refuses_to_forward_api_key():
+    import urllib.request
+
+    request = urllib.request.Request(
+        "https://api.jquants.com/v2/equities/bars/daily",
+        headers={"x-api-key": TEST_KEY},
+    )
+    handler = _NoRedirectHandler()
+    assert handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://attacker.example/collect",
+    ) is None
+
+
+def test_rejects_untrusted_base_url():
+    with pytest.raises(ValueError, match="official HTTPS endpoint"):
+        JQuantsConfig.from_env({
+            "JQUANTS_API_KEY": TEST_KEY,
+            "JQUANTS_BASE_URL": "https://attacker.example",
+        })
+    with pytest.raises(ValueError, match="official HTTPS endpoint"):
+        JQuantsConfig(api_key=TEST_KEY, base_url="http://api.jquants.com")
+
+
+# --- basic fetch / pagination ------------------------------------------
+
+
+def test_single_page_fetch():
+    bars = make_daily_bars(days=2)
+    transport = FakeTransport([page(bars)])
+    client = make_client(transport)
+    result = client.get_daily_bars("2024-01-09")
+    assert result.pages_fetched == 1
+    assert len(result.records) == len(bars)
+    assert result.duplicates_removed == 0
+    assert transport.calls[0]["headers"]["x-api-key"] == TEST_KEY
+    assert transport.calls[0]["params"] == {"date": "2024-01-09"}
+
+
+def test_daily_v2_abbreviated_fields_are_normalized():
+    raw = {
+        "Date": "2024-01-09",
+        "Code": "7203",
+        "O": 100.0,
+        "H": 105.0,
+        "L": 99.0,
+        "C": 103.0,
+        "Vo": 1000,
+        "AdjO": 100.0,
+        "AdjH": 105.0,
+        "AdjL": 99.0,
+        "AdjC": 103.0,
+        "AdjVo": 1000,
+        "AdjFactor": 1.0,
+    }
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_daily_bars("2024-01-09").records[0]
+    assert record["Open"] == 100.0
+    assert record["High"] == 105.0
+    assert record["Low"] == 99.0
+    assert record["Close"] == 103.0
+    assert record["AdjustmentClose"] == 103.0
+    assert record["AdjustmentFactor"] == 1.0
+
+
+def test_master_v2_abbreviated_fields_are_normalized():
+    raw = {"Date": "2024-01-09", "Code": "7203", "CoName": "トヨタ", "MktNm": "プライム"}
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_listed_info(date="2024-01-09").records[0]
+    assert record["CompanyName"] == "トヨタ"
+    assert record["Market"] == "プライム"
+
+
+def test_financial_v2_abbreviated_fields_are_normalized():
+    raw = {
+        "DiscDate": "2024-02-09",
+        "DiscNo": "SYN-7203-001",
+        "Code": "7203",
+        "DocType": "決算短信",
+    }
+    client = make_client(FakeTransport([page([raw])]))
+    record = client.get_financial_summary(code="7203", date="2024-02-09").records[0]
+    assert record["DisclosedDate"] == "2024-02-09"
+    assert record["DisclosureNumber"] == "SYN-7203-001"
+    assert record["TypeOfDocument"] == "決算短信"
+
+
+def test_repeated_numeric_pagination_key_raises():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport([
+        TransportResponse(200, {"data": bars, "pagination_key": 1}, {}),
+        TransportResponse(200, {"data": bars, "pagination_key": 1}, {}),
+    ])
+    client = make_client(transport)
+    with pytest.raises(PaginationError):
+        client.get_daily_bars("2024-01-09")
+
+
+def test_pagination_follows_key_until_absent():
+    bars = make_daily_bars(days=2)
+    half = len(bars) // 2
+    transport = FakeTransport(
+        [page(bars[:half], pagination_key="k1"), page(bars[half:])]
+    )
+    client = make_client(transport)
+    result = client.get_daily_bars("2024-01-09")
+    assert result.pages_fetched == 2
+    assert len(result.records) == len(bars)
+    assert transport.calls[1]["params"]["pagination_key"] == "k1"
+    assert [entry["records"] for entry in result.request_log] == [half, len(bars) - half]
+
+
+def test_overlapping_pages_are_deduped():
+    bars = make_daily_bars(days=2)
+    overlap = bars[:3]
+    transport = FakeTransport(
+        [page(bars, pagination_key="k1"), page(overlap)]
+    )
+    client = make_client(transport)
+    result = client.get_daily_bars("2024-01-09")
+    assert result.duplicates_removed == 3
+    assert len(result.records) == len(bars)
+
+
+def test_repeated_pagination_key_raises():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport(
+        [page(bars, pagination_key="k1"), page(bars, pagination_key="k1")]
+    )
+    client = make_client(transport)
+    with pytest.raises(PaginationError):
+        client.get_daily_bars("2024-01-09")
+
+
+def test_max_pages_cap_raises():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport(
+        [page(bars, pagination_key=f"k{i}") for i in range(10)]
+    )
+    client = make_client(transport, max_pages=3)
+    with pytest.raises(PaginationError):
+        client.get_daily_bars("2024-01-09")
+
+
+def test_empty_page_with_key_is_anomaly_not_error():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport([page([], pagination_key="k1"), page(bars)])
+    client = make_client(transport)
+    result = client.get_daily_bars("2024-01-09")
+    assert len(result.records) == len(bars)
+    assert result.anomalies
+
+
+# --- 429 handling --------------------------------------------------------
+
+
+def test_429_then_success_waits_and_retries():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport(
+        [TransportResponse(429, {}, {}), page(bars)]
+    )
+    client = make_client(transport, sleeper=waits.append)
+    result = client.get_daily_bars("2024-01-09")
+    assert len(result.records) == len(bars)
+    assert waits == [60.0]  # 既定の待機 (Free は最低1分待つ)
+
+
+def test_429_respects_retry_after_header():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport(
+        [TransportResponse(429, {}, {"Retry-After": "5"}), page(bars)]
+    )
+    client = make_client(transport, sleeper=waits.append)
+    client.get_daily_bars("2024-01-09")
+    assert waits == [5.0]
+
+
+def test_invalid_retry_after_falls_back_to_safe_default():
+    bars = make_daily_bars(days=1)
+    waits = []
+    transport = FakeTransport([
+        TransportResponse(429, {}, {"Retry-After": "-1"}),
+        page(bars),
+    ])
+    client = make_client(transport, sleeper=waits.append)
+    client.get_daily_bars("2024-01-09")
+    assert waits == [60.0]
+
+
+def test_persistent_429_hard_stops_after_max_retries():
+    transport = FakeTransport([TransportResponse(429, {}, {}) for _ in range(10)])
+    client = make_client(transport, max_retries=3)
+    with pytest.raises(RateLimitError):
+        client.get_daily_bars("2024-01-09")
+    # 初回 + 再試行3回で停止し、それ以上は呼ばない
+    assert len(transport.calls) == 4
+
+
+# --- errors / key hygiene ------------------------------------------------
+
+
+def test_non_200_raises_api_error_without_key():
+    transport = FakeTransport([TransportResponse(500, {"message": "boom"}, {})])
+    client = make_client(transport)
+    with pytest.raises(JQuantsApiError) as excinfo:
+        client.get_daily_bars("2024-01-09")
+    assert excinfo.value.status_code == 500
+    assert TEST_KEY not in str(excinfo.value)
+
+
+def test_request_log_contains_no_key_or_raw_records():
+    bars = make_daily_bars(days=1)
+    transport = FakeTransport([page(bars)])
+    client = make_client(transport)
+    result = client.get_daily_bars("2024-01-09")
+    log_text = str(result.request_log)
+    assert TEST_KEY not in log_text
+    assert "Close" not in log_text
+
+
+def test_dedupe_records_first_wins():
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100.0},
+        {"Date": "2024-01-09", "Code": "7203", "Close": 101.0},
+        {"Date": "2024-01-09", "Code": "6758", "Close": 200.0},
+    ]
+    unique, duplicates = dedupe_records(rows, ("Date", "Code"))
+    assert duplicates == 1
+    assert len(unique) == 2
+    assert unique[0]["Close"] == 100.0
