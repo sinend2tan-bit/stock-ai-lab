@@ -22,19 +22,6 @@ COLUMN_WITHIN = "予算内"
 COLUMN_UNITS = "買える単元数"
 
 
-def _as_finite_float(value):
-    """数値として解釈できて有限なら float、そうでなければ None を返す。"""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
-
-
 def _as_finite_decimal(value):
     """有限な数値を、入力精度を失わずに Decimal にする。"""
     if value is None or isinstance(value, bool):
@@ -60,7 +47,9 @@ def _unit_cost_decimal(close):
     price = _as_finite_decimal(close)
     if price is None or price <= 0:
         return None
-    return price * UNIT_SHARES_JP
+    with localcontext() as context:
+        context.prec = max(context.prec, len(price.as_tuple().digits) + 3)
+        return price * UNIT_SHARES_JP
 
 
 def unit_cost_jp(close):
@@ -88,7 +77,10 @@ def affordable_units(budget, close):
     # Decimalで計算することで、1.1円×100株=110円などの境界を
     # floatの二進丸め誤差で誤って予算外にしない。
     with localcontext() as context:
-        context.prec = 50
+        context.prec = max(
+            50,
+            len(cost.as_tuple().digits) + len(str(_MAX_UNITS)) + 2,
+        )
         if amount > cost * Decimal(_MAX_UNITS):
             return None
         units = amount // cost
