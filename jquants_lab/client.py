@@ -10,7 +10,7 @@
   このモジュールのテストはすべて合成データ + フェイク transport で行う。
 
 対象エンドポイント (J-Quants V2、Notion のパイロット設計 2026-11-26 に基づく):
-- GET /v2/equities/bars/daily   日足 (date 指定で全銘柄)
+- GET /v2/equities/bars/daily   日足 (date 指定で全銘柄、code + from/to で銘柄別期間)
 - GET /v2/equities/master       銘柄一覧
 - GET /v2/fins/summary          財務サマリー
 
@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import date as _date
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 API_KEY_ENV_VAR = "JQUANTS_API_KEY"
@@ -437,6 +438,71 @@ class JQuantsClient:
             anomalies=anomalies,
         )
 
+    @staticmethod
+    def _normalize_api_date(value: str, field_name: str) -> str:
+        """API日付をYYYY-MM-DDへ正規化し、曖昧な日付文字列を拒否する。"""
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError(f"{field_name} must be a YYYY-MM-DD or YYYYMMDD string")
+        if len(value) == 8 and value.isdigit():
+            normalized = f"{value[:4]}-{value[4:6]}-{value[6:8]}"
+        else:
+            normalized = value
+        try:
+            parsed = _date.fromisoformat(normalized)
+        except ValueError as exc:
+            raise ValueError(
+                f"{field_name} must be a valid YYYY-MM-DD or YYYYMMDD date"
+            ) from exc
+        return parsed.isoformat()
+
+    def get_daily_bars(
+        self,
+        date: Optional[str] = None,
+        *,
+        code: Optional[str] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+    ) -> FetchResult:
+        """日足を取得する。
+
+        - dateのみ: 指定日の全銘柄
+        - code + date: 指定銘柄の指定日
+        - codeのみ: 指定銘柄の取得可能な全期間
+        - code + from_date + to_date: 指定銘柄の期間
+        from/to期間は過大取得を避けるため両方必須。APIのfrom/toへ変換する。
+        調整済み/未調整系列は同じレコード内で区別して保持する。
+        """
+        if code is not None:
+            if not isinstance(code, str) or not code or code != code.strip():
+                raise ValueError("code must be a non-empty string without surrounding spaces")
+        has_range = from_date is not None or to_date is not None
+        if has_range and (from_date is None or to_date is None):
+            raise ValueError("from_date and to_date must be supplied together")
+        if date is not None and has_range:
+            raise ValueError("date cannot be combined with from_date/to_date")
+        if date is None and code is None:
+            raise ValueError("either date or code must be supplied")
+
+        params: dict[str, Any] = {}
+        if code is not None:
+            params["code"] = code
+        if date is not None:
+            params["date"] = self._normalize_api_date(date, "date")
+        elif has_range:
+            start = self._normalize_api_date(from_date, "from_date")
+            end = self._normalize_api_date(to_date, "to_date")
+            if start > end:
+                raise ValueError("from_date must not be after to_date")
+            params["from"] = start
+            params["to"] = end
+        result = self.fetch_all_pages(
+            "/v2/equities/bars/daily",
+            params=params,
+            data_key="data",
+            key_fields=("Date", "Code"),
+        )
+        return _normalize_result(result, V2_DAILY_FIELD_MAP)
+
     def get_trading_calendar(self, from_date: str, to_date: str) -> FetchResult:
         """指定期間の東証/大阪取引所カレンダー。HolDivは未加工で返す。"""
         if not isinstance(from_date, str) or not from_date.strip():
@@ -450,15 +516,6 @@ class JQuantsClient:
             key_fields=("Date",),
         )
 
-    def get_daily_bars(self, date: str) -> FetchResult:
-        """単一日の全銘柄日足。調整済み/未調整は行内のフィールドで区別される。"""
-        result = self.fetch_all_pages(
-            "/v2/equities/bars/daily",
-            params={"date": date},
-            data_key="data",
-            key_fields=("Date", "Code"),
-        )
-        return _normalize_result(result, V2_DAILY_FIELD_MAP)
 
     def get_listed_info(self, date: Optional[str] = None) -> FetchResult:
         """銘柄一覧。過去日付を指定すれば当時の上場銘柄が得られる想定。"""
