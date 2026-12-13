@@ -187,6 +187,37 @@ class FetchResult:
     anomalies: list[str] = field(default_factory=list)
 
 
+def _canonical_value(value: Any) -> Any:
+    """Type-tagged canonical form so payload identity never conflates types.
+
+    JSON-origin values keep their exact type (100 != 100.0 != "100" != True).
+    Non-JSON values that json.dumps(default=str) would collapse -- Decimal
+    vs str, tuple vs list, date vs its ISO string -- stay distinct, so a
+    same-key record with a different-typed value is a conflict, not a
+    silently removed duplicate.
+    """
+    if value is None or isinstance(value, (bool, str)):
+        return [type(value).__name__, value]
+    if isinstance(value, int):
+        return ["int", value]
+    if isinstance(value, float):
+        # repr keeps nan/inf/-0.0 distinct and JSON-safe.
+        return ["float", repr(value)]
+    if isinstance(value, Mapping):
+        return ["mapping", [[_canonical_value(k), _canonical_value(v)]
+                             for k, v in sorted(value.items(), key=lambda kv: repr(kv[0]))]]
+    if isinstance(value, (list, tuple)):
+        return [type(value).__name__, [_canonical_value(v) for v in value]]
+    if isinstance(value, (set, frozenset)):
+        return [type(value).__name__,
+                sorted((_canonical_value(v) for v in value), key=repr)]
+    return [f"{type(value).__module__}.{type(value).__qualname__}", str(value)]
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(_canonical_value(value), sort_keys=True, separators=(",", ":"))
+
+
 def dedupe_records(
     records: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
@@ -197,6 +228,7 @@ def dedupe_records(
     snapshot/retrieval identityを含めて別途検証すること。
     """
     seen: dict[str, str] = {}
+    seen_records: dict[str, dict[str, Any]] = {}
     unique: list[dict[str, Any]] = []
     duplicates = 0
     for record in records:
@@ -209,26 +241,17 @@ def dedupe_records(
         if has_key:
             # Type-tagged JSON key: ("a|b", "c") must not collide with
             # ("a", "b|c"), and 1 must not collide with "1".
-            key = json.dumps(
-                [[type(value).__name__, value] for value in key_values],
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            )
+            key = _canonical_json(key_values)
         else:
             # V2 uses empty strings for some missing fields. Without a stable
             # key, only a byte-equivalent logical record can be deduplicated.
-            key = json.dumps(
-                dict(record), sort_keys=True, separators=(",", ":"), default=str
-            )
+            key = _canonical_json(dict(record))
 
-        payload = json.dumps(
-            dict(record), sort_keys=True, separators=(",", ":"), default=str
-        )
+        payload = _canonical_json(dict(record))
         if key in seen:
             if seen[key] != payload:
                 if has_key:
-                    previous = json.loads(seen[key])
+                    previous = seen_records[key]
                     current = dict(record)
                     conflicting_fields = sorted(
                         name
@@ -236,18 +259,8 @@ def dedupe_records(
                         if (
                             name not in previous
                             or name not in current
-                            or json.dumps(
-                                previous[name],
-                                sort_keys=True,
-                                separators=(",", ":"),
-                                default=str,
-                            )
-                            != json.dumps(
-                                current[name],
-                                sort_keys=True,
-                                separators=(",", ":"),
-                                default=str,
-                            )
+                            or _canonical_json(previous[name])
+                            != _canonical_json(current[name])
                         )
                     )
                     raise ConflictingDuplicateRecordError(
@@ -261,6 +274,7 @@ def dedupe_records(
             duplicates += 1
             continue
         seen[key] = payload
+        seen_records[key] = dict(record)
         unique.append(dict(record))
     return unique, duplicates
 

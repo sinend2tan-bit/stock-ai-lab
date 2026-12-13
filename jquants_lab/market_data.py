@@ -127,6 +127,7 @@ def normalize_daily_bars(
     records: Sequence[Mapping[str, Any]],
     *,
     price_basis: str = "raw",
+    events_extracted: bool = False,
 ) -> list[dict[str, Any]]:
     """J-Quants canonical fieldsを昇順の標準OHLCV行へ変換する。
 
@@ -138,7 +139,14 @@ def normalize_daily_bars(
     取引なしを示す全OHLC+Volume NULL行だけを除外する。取引行の部分欠損、
     重複、不正な日付・価格・OHLC関係は停止する。AdjustmentFactorは必須・
     有限・正数として保持し、point-in-time再構成に必要な履歴を失わない。
+
+    取引なし行が権利落ちイベント（ExRightsType）を持つ場合、そのイベントは
+    OHLCV行には残らない。extract_adjustment_events() で先に抽出済みである
+    ことを events_extracted=True で明示しない限り、無言消失を防ぐため停止
+    する。両方を一度に行う場合は normalize_daily_bars_with_events() を使う。
     """
+    if not isinstance(events_extracted, bool):
+        raise ValueError("events_extracted must be a bool")
     if price_basis not in ("raw", "split_rights_adjusted"):
         raise ValueError("price_basis must be 'raw' or 'split_rights_adjusted'")
     if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
@@ -199,6 +207,13 @@ def normalize_daily_bars(
                 raise ValueError(f"record[{index}] has TurnoverValue on a no-trade row")
             if any(record.get(name) is not None for name in ADJUSTED_FIELDS) or record.get("AdjustmentVolume") is not None:
                 raise ValueError(f"record[{index}] has adjusted values on a no-trade row")
+            if ex_rights_type is not None and not events_extracted:
+                raise ValueError(
+                    f"record[{index}] is a no-trade row carrying an "
+                    "ExRightsType event; call extract_adjustment_events() "
+                    "first and pass events_extracted=True, or use "
+                    "normalize_daily_bars_with_events()"
+                )
             continue
         if any(value is None for value in raw_ohlc) or source_volume is None:
             raise ValueError(f"record[{index}] has incomplete raw OHLC/Volume")
@@ -240,3 +255,25 @@ def normalize_daily_bars(
 
     normalized.sort(key=lambda row: (row["Code"], row["Date"]))
     return normalized
+
+
+def normalize_daily_bars_with_events(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    price_basis: str = "raw",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (bars, adjustment_events) without losing no-trade events.
+
+    Events are extracted from the original records first, so a corporate
+    action carried only by a no-trade row survives in the event stream even
+    though its OHLCV row is omitted from the bars.
+    """
+    # Materialise once so one-shot sequences are not consumed twice.
+    materialised = list(records) if not isinstance(records, (str, bytes)) else records
+    events = extract_adjustment_events(materialised)  # type: ignore[arg-type]
+    bars = normalize_daily_bars(
+        materialised,  # type: ignore[arg-type]
+        price_basis=price_basis,
+        events_extracted=True,
+    )
+    return bars, events

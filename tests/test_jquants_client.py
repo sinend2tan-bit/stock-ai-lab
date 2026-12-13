@@ -688,3 +688,36 @@ def test_daily_bars_code_and_single_date_query_is_supported():
     assert transport.calls[0]["params"] == {
         "code": "7203", "date": "2024-01-09"
     }
+
+
+def test_dedupe_treats_non_json_type_changes_as_conflicts():
+    # Decimal("1.0") vs "1.0" and (1, 2) vs [1, 2] collapse under
+    # json.dumps(default=str); they must be conflicts, not duplicates.
+    from decimal import Decimal
+
+    for first, second in [
+        (Decimal("1.0"), "1.0"),
+        ((1, 2), [1, 2]),
+        (Decimal("100"), 100),
+        (True, 1),
+        ({"a": Decimal("1")}, {"a": "1"}),
+    ]:
+        rows = [
+            {"Date": "2024-01-09", "Code": "7203", "V": first},
+            {"Date": "2024-01-09", "Code": "7203", "V": second},
+        ]
+        with pytest.raises(ConflictingDuplicateRecordError) as exc_info:
+            dedupe_records(rows, ("Date", "Code"))
+        assert exc_info.value.conflicting_fields == ("V",)
+
+
+def test_dedupe_still_removes_exact_non_json_duplicates():
+    from decimal import Decimal
+
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", "V": Decimal("1.0")},
+        {"Code": "7203", "V": Decimal("1.0"), "Date": "2024-01-09"},
+    ]
+    unique, duplicates = dedupe_records(rows, ("Date", "Code"))
+    assert duplicates == 1
+    assert len(unique) == 1
