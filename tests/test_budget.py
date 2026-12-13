@@ -203,3 +203,11 @@ def test_long_decimal_prices_are_not_rounded_by_decimal_context():
     assert budget.within_budget(exact_cost, close) is True
     assert budget.affordable_units(just_below, close) == 0
     assert budget.within_budget(just_below, close) is False
+
+def test_positive_decimal_price_that_underflows_to_zero_is_unrepresentable():
+    from decimal import Decimal
+
+    tiny_close = Decimal("1e-400")
+    assert budget.unit_cost_jp(tiny_close) is None
+    assert budget.affordable_units(100, tiny_close) is None
+    assert budget.within_budget(100, tiny_close) is None
