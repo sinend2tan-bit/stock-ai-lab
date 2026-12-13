@@ -10,6 +10,7 @@ from jquants_lab.market_data import (
     ADJUSTMENT_SCOPE,
     extract_adjustment_events,
     normalize_daily_bars,
+    normalize_daily_bars_with_events,
 )
 from jquants_lab.synthetic import make_daily_bars
 
@@ -165,9 +166,15 @@ def test_extract_adjustment_events_preserves_no_trade_event_rows():
         "Date": "2024-01-10", "Code": "7203",
         "AdjustmentFactor": 0.5, "ExRightsType": "3",
     }]
-    # Normal bar output still excludes the no-trade OHLCV row; callers must
-    # persist the separate event stream before discarding original records.
-    assert len(normalize_daily_bars(rows)) == 1
+    # Normal bar output still excludes the no-trade OHLCV row, but calling
+    # the normalizer alone must not silently lose the event: it stops unless
+    # extraction is explicitly acknowledged.
+    with pytest.raises(ValueError, match="no-trade row carrying"):
+        normalize_daily_bars(rows)
+    assert len(normalize_daily_bars(rows, events_extracted=True)) == 1
+    bars, combined_events = normalize_daily_bars_with_events(rows)
+    assert len(bars) == 1
+    assert combined_events == events
 
 
 def test_extract_adjustment_events_ignores_no_action_rows():
@@ -233,3 +240,8 @@ def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows()
     with pytest.raises(ValueError, match="duplicate daily bar"):
         extract_adjustment_events([record, dict(record)])
 
+
+
+def test_normalize_rejects_non_bool_events_extracted_flag():
+    with pytest.raises(ValueError, match="events_extracted must be a bool"):
+        normalize_daily_bars([], events_extracted="yes")
