@@ -31,17 +31,36 @@ TEST_KEY = "synthetic-test-key-do-not-use"
 class FakeTransport:
     """キュー式フェイク。呼び出し回数と受け取ったヘッダーを記録する。"""
 
-    def __init__(self, responses):
+    def __init__(self, responses, clock=None):
         self._responses = list(responses)
+        self._clock = clock
         self.calls = []
+        self.request_times = []
 
     def __call__(self, method, url, headers, params):
         self.calls.append(
             {"method": method, "url": url, "headers": dict(headers), "params": dict(params)}
         )
+        if self._clock is not None:
+            self.request_times.append(self._clock())
         if not self._responses:
             raise AssertionError("FakeTransport: no more queued responses")
         return self._responses.pop(0)
+
+
+class FakeClock:
+    """sleepで単調時刻を進める決定的な時計。"""
+
+    def __init__(self):
+        self.now = 0.0
+        self.waits = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
 
 
 def make_client(transport, **kwargs):
@@ -322,6 +341,45 @@ def test_persistent_429_hard_stops_after_max_retries():
         client.get_daily_bars("2024-01-09")
     # 初回 + 再試行3回で停止し、それ以上は呼ばない
     assert len(transport.calls) == 4
+
+
+def test_free_plan_paces_all_pages_to_no_more_than_five_requests_per_rolling_minute():
+    clock = FakeClock()
+    responses = [
+        TransportResponse(
+            200, {"data": [], "pagination_key": f"page-{index}"}, {}
+        )
+        for index in range(5)
+    ] + [page([])]
+    transport = FakeTransport(responses, clock=clock)
+    client = make_client(transport, sleeper=clock.sleep, clock=clock)
+
+    result = client.fetch_all_pages(
+        "/v2/equities/bars/daily",
+        params={"date": "2024-01-09"},
+        data_key="data",
+    )
+
+    assert result.pages_fetched == 6
+    assert transport.request_times == pytest.approx(
+        [0.0, 12.1, 24.2, 36.3, 48.4, 60.5]
+    )
+    assert all(
+        later - earlier >= 12.1 - 1e-9
+        for earlier, later in zip(transport.request_times, transport.request_times[1:])
+    )
+    assert clock.waits == pytest.approx([12.1] * 5)
+
+
+def test_single_request_does_not_sleep_before_first_request():
+    clock = FakeClock()
+    transport = FakeTransport([page(make_daily_bars(days=1))], clock=clock)
+    client = make_client(transport, sleeper=clock.sleep, clock=clock)
+
+    client.get_daily_bars("2024-01-09")
+
+    assert transport.request_times == [0.0]
+    assert clock.waits == []
 
 
 # --- errors / key hygiene ------------------------------------------------
