@@ -589,14 +589,14 @@ class JQuantsClient:
         return _normalize_result(result, V2_DAILY_FIELD_MAP)
 
     def get_trading_calendar(self, from_date: str, to_date: str) -> FetchResult:
-        """指定期間の東証/大阪取引所カレンダー。HolDivは未加工で返す。"""
-        if not isinstance(from_date, str) or not from_date.strip():
-            raise ValueError("from_date must be a non-empty string")
-        if not isinstance(to_date, str) or not to_date.strip():
-            raise ValueError("to_date must be a non-empty string")
+        """指定期間の東証/大阪取引所カレンダー。日付境界を通信前に検証する。"""
+        start = self._normalize_api_date(from_date, "from_date")
+        end = self._normalize_api_date(to_date, "to_date")
+        if start > end:
+            raise ValueError("from_date must not be after to_date")
         return self.fetch_all_pages(
             "/v2/markets/calendar",
-            params={"from": from_date.strip(), "to": to_date.strip()},
+            params={"from": start, "to": end},
             data_key="data",
             key_fields=("Date",),
         )
