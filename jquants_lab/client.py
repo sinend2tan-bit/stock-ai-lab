@@ -526,12 +526,26 @@ class JQuantsClient:
     @staticmethod
     def _normalize_api_date(value: str, field_name: str) -> str:
         """API日付をYYYY-MM-DDへ正規化し、曖昧な日付文字列を拒否する。"""
-        if not isinstance(value, str) or not value or value != value.strip():
+        if (
+            not isinstance(value, str)
+            or not value
+            or value != value.strip()
+            or not value.isascii()
+        ):
             raise ValueError(f"{field_name} must be a YYYY-MM-DD or YYYYMMDD string")
         if len(value) == 8 and value.isdigit():
             normalized = f"{value[:4]}-{value[4:6]}-{value[6:8]}"
-        else:
+        elif (
+            len(value) == 10
+            and value[4] == "-"
+            and value[7] == "-"
+            and value[:4].isdigit()
+            and value[5:7].isdigit()
+            and value[8:10].isdigit()
+        ):
             normalized = value
+        else:
+            raise ValueError(f"{field_name} must be a YYYY-MM-DD or YYYYMMDD string")
         try:
             parsed = _date.fromisoformat(normalized)
         except ValueError as exc:
