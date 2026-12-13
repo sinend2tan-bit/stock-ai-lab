@@ -191,3 +191,15 @@ def test_decimal_and_integer_inputs_keep_their_original_precision():
     exact_budget = 10**16 + 1
     assert budget.affordable_units(exact_budget, 0.01) == exact_budget
     assert budget.within_budget(exact_budget, 0.01) is True
+
+def test_long_decimal_prices_are_not_rounded_by_decimal_context():
+    from decimal import Decimal
+
+    close = Decimal("1.1234567890123456789012345678901234567890")
+    exact_cost = Decimal("112.34567890123456789012345678901234567890")
+    just_below = exact_cost - Decimal("0.00000000000000000000000000000000000001")
+
+    assert budget.affordable_units(exact_cost, close) == 1
+    assert budget.within_budget(exact_cost, close) is True
+    assert budget.affordable_units(just_below, close) == 0
+    assert budget.within_budget(just_below, close) is False
