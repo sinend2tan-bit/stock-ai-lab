@@ -48,6 +48,10 @@ def extract_adjustment_events(
     Call this on original API records before normalize_daily_bars(). A
     no-trade row can still carry an ex-rights factor needed for point-in-time
     reconstruction, even though the normalizer omits its OHLCV row.
+
+    Duplicate/conflict checks cover this input batch only. Cross-request and
+    cross-retrieval revisions require an append-only persistence layer with
+    retrieval/snapshot identity; this function does not provide that layer.
     """
     if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
         raise ValueError("records must be a sequence of mappings")
