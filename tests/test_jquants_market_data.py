@@ -25,7 +25,11 @@ def test_raw_basis_maps_only_unadjusted_fields():
 
 def test_adjusted_basis_uses_adjusted_fields_and_marks_scope():
     records = make_daily_bars(codes=("7203",), days=2)
+    records[0]["AdjustmentOpen"] = 100000.0
+    records[0]["AdjustmentHigh"] = 105000.0
+    records[0]["AdjustmentLow"] = 99000.0
     records[0]["AdjustmentClose"] = 99999.0
+    records[0]["AdjustmentVolume"] = records[0]["Volume"]
     rows = normalize_daily_bars(records, price_basis="split_rights_adjusted")
     assert rows[0]["Close"] == 99999.0
     assert rows[0]["PriceBasis"] == "split_rights_adjusted"
@@ -36,7 +40,7 @@ def test_adjusted_basis_does_not_fallback_to_raw_when_missing():
     record = make_daily_bars(codes=("7203",), days=1)[0]
     for name in ("AdjustmentOpen", "AdjustmentHigh", "AdjustmentLow", "AdjustmentClose"):
         record.pop(name)
-    with pytest.raises(ValueError, match="partially missing"):
+    with pytest.raises(ValueError, match="missing split_rights_adjusted OHLC"):
         normalize_daily_bars([record], price_basis="split_rights_adjusted")
 
 
