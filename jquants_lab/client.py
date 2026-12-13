@@ -247,6 +247,7 @@ V2_DAILY_FIELD_MAP = {
     "AdjC": "AdjustmentClose",
     "AdjVo": "AdjustmentVolume",
     "AdjFactor": "AdjustmentFactor",
+    "ExRT": "ExRightsType",
 }
 V2_MASTER_FIELD_MAP = {
     "CoName": "CompanyName",
