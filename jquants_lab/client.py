@@ -540,12 +540,26 @@ class JQuantsClient:
     @staticmethod
     def _normalize_api_date(value: str, field_name: str) -> str:
         """API日付をYYYY-MM-DDへ正規化し、曖昧な日付文字列を拒否する。"""
-        if not isinstance(value, str) or not value or value != value.strip():
+        if (
+            not isinstance(value, str)
+            or not value
+            or value != value.strip()
+            or not value.isascii()
+        ):
             raise ValueError(f"{field_name} must be a YYYY-MM-DD or YYYYMMDD string")
         if len(value) == 8 and value.isdigit():
             normalized = f"{value[:4]}-{value[4:6]}-{value[6:8]}"
-        else:
+        elif (
+            len(value) == 10
+            and value[4] == "-"
+            and value[7] == "-"
+            and value[:4].isdigit()
+            and value[5:7].isdigit()
+            and value[8:10].isdigit()
+        ):
             normalized = value
+        else:
+            raise ValueError(f"{field_name} must be a YYYY-MM-DD or YYYYMMDD string")
         try:
             parsed = _date.fromisoformat(normalized)
         except ValueError as exc:
@@ -603,14 +617,14 @@ class JQuantsClient:
         return _normalize_result(result, V2_DAILY_FIELD_MAP)
 
     def get_trading_calendar(self, from_date: str, to_date: str) -> FetchResult:
-        """指定期間の東証/大阪取引所カレンダー。HolDivは未加工で返す。"""
-        if not isinstance(from_date, str) or not from_date.strip():
-            raise ValueError("from_date must be a non-empty string")
-        if not isinstance(to_date, str) or not to_date.strip():
-            raise ValueError("to_date must be a non-empty string")
+        """指定期間の東証/大阪取引所カレンダー。日付境界を通信前に検証する。"""
+        start = self._normalize_api_date(from_date, "from_date")
+        end = self._normalize_api_date(to_date, "to_date")
+        if start > end:
+            raise ValueError("from_date must not be after to_date")
         return self.fetch_all_pages(
             "/v2/markets/calendar",
-            params={"from": from_date.strip(), "to": to_date.strip()},
+            params={"from": start, "to": end},
             data_key="data",
             key_fields=("Date",),
         )
