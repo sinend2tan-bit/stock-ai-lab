@@ -188,6 +188,33 @@ def test_extract_adjustment_events_rejects_unknown_ex_rights_type(bad_type):
         extract_adjustment_events([record])
 
 
+def test_raw_and_canonical_event_aliases_must_agree():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjFactor"] = 0.5
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor/AdjFactor"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor/AdjFactor"):
+        normalize_daily_bars([record])
+
+    factor_conflict = make_daily_bars(codes=("7203",), days=1)[0]
+    factor_conflict["AdjustmentFactor"] = 0.5
+    factor_conflict["AdjFactor"] = 0.5
+    factor_conflict["ExRightsType"] = "1"
+    factor_conflict["ExRT"] = "2"
+    with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
+        extract_adjustment_events([factor_conflict])
+    with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
+        normalize_daily_bars([factor_conflict])
+
+
+def test_matching_raw_and_canonical_event_aliases_are_accepted():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjFactor"] = record["AdjustmentFactor"]
+    record["ExRT"] = record.get("ExRightsType")
+    assert extract_adjustment_events([record]) == []
+    assert normalize_daily_bars([record])[0]["AdjustmentFactor"] == 1.0
+
+
 def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows():
     record = make_daily_bars(codes=("7203",), days=1)[0]
     missing_type = dict(record, AdjustmentFactor=0.5)
