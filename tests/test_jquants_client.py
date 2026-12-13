@@ -177,6 +177,7 @@ def test_daily_v2_abbreviated_fields_are_normalized():
         "AdjC": 103.0,
         "AdjVo": 1000,
         "AdjFactor": 1.0,
+        "ExRT": "3",
     }
     client = make_client(FakeTransport([page([raw])]))
     record = client.get_daily_bars("2024-01-09").records[0]
@@ -585,6 +586,7 @@ def test_daily_bars_supports_code_and_bounded_date_range():
     )
     assert len(result.records) == 1
     assert result.records[0]["AdjustmentClose"] == 103.0
+    assert result.records[0]["ExRightsType"] == "3"
     assert transport.calls[0]["params"] == {
         "code": "7203", "from": "2024-01-01", "to": "2024-01-31"
     }
