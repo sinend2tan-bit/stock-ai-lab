@@ -140,3 +140,21 @@ def test_top_affordable_rejects_invalid_limit():
     assert budget.top_affordable(rows, 100_000, limit=None) == []
     assert budget.top_affordable(rows, 100_000, limit=0) == []
     assert len(budget.top_affordable(rows, 100_000, limit=2)) == 2
+
+
+def test_within_budget_is_independent_of_unit_count_display_cap():
+    # 買える単元数の商はinfで表示できないが、1単元の金額自体は有限で
+    # 予算内なので、予算内判定はTrueのまま維持する。
+    amount = 1e308
+    close = 1e-300
+    assert budget.unit_cost_jp(close) is not None
+    assert budget.affordable_units(amount, close) is None
+    assert budget.within_budget(amount, close) is True
+
+    rows = [{"コード": "SYNTH", "終値": close}]
+    enriched = budget.with_budget_columns(rows, amount)
+    assert enriched[0][budget.COLUMN_UNITS] is None
+    assert enriched[0][budget.COLUMN_WITHIN] == "○"
+    assert budget.count_within_budget(rows, amount) == 1
+    top = budget.top_affordable(rows, amount)
+    assert [row["コード"] for row in top] == ["SYNTH"]
