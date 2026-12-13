@@ -190,10 +190,13 @@ def normalize_daily_bars(
 
         raw_ohlc = [record.get(name) for name in RAW_FIELDS]
         source_volume = record.get("Volume")
+        turnover_value = _field_with_alias(record, "TurnoverValue", "Va", index)
         raw_volume = record.get(volume_field)
         # The API contract says a no-trade row has all raw OHLC/Vo and
         # corresponding adjusted fields NULL. Do not hide inconsistent rows.
         if all(value is None for value in raw_ohlc) and source_volume is None:
+            if turnover_value is not None:
+                raise ValueError(f"record[{index}] has TurnoverValue on a no-trade row")
             if any(record.get(name) is not None for name in ADJUSTED_FIELDS) or record.get("AdjustmentVolume") is not None:
                 raise ValueError(f"record[{index}] has adjusted values on a no-trade row")
             continue

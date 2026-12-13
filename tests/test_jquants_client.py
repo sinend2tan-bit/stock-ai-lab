@@ -623,7 +623,7 @@ def test_daily_bars_supports_code_and_bounded_date_range():
     raw = {
         "Date": "2024-01-09", "Code": "7203",
         "O": 100.0, "H": 105.0, "L": 99.0, "C": 103.0,
-        "Vo": 1000, "AdjO": 100.0, "AdjH": 105.0,
+        "Vo": 1000, "Va": 123456.0, "AdjO": 100.0, "AdjH": 105.0,
         "AdjL": 99.0, "AdjC": 103.0, "AdjVo": 1000,
         "AdjFactor": 1.0,
         "ExRT": "3",
@@ -635,6 +635,7 @@ def test_daily_bars_supports_code_and_bounded_date_range():
     assert len(result.records) == 1
     assert result.records[0]["AdjustmentClose"] == 103.0
     assert result.records[0]["ExRightsType"] == "3"
+    assert result.records[0]["TurnoverValue"] == 123456.0
     assert transport.calls[0]["params"] == {
         "code": "7203", "from": "2024-01-01", "to": "2024-01-31"
     }

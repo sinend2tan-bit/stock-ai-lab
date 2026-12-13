@@ -56,6 +56,10 @@ def test_no_trade_all_null_row_is_skipped_but_partial_null_is_rejected():
         "AdjustmentFactor": 1.0,
     }
     assert normalize_daily_bars([no_trade]) == []
+    with pytest.raises(ValueError, match="TurnoverValue on a no-trade row"):
+        normalize_daily_bars([dict(no_trade, TurnoverValue=0.0)])
+    with pytest.raises(ValueError, match="TurnoverValue on a no-trade row"):
+        normalize_daily_bars([dict(no_trade, Va=0.0)])
     missing_factor = dict(no_trade)
     missing_factor.pop("AdjustmentFactor")
     with pytest.raises(ValueError, match="AdjustmentFactor"):

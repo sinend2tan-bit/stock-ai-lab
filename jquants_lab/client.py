@@ -305,6 +305,7 @@ V2_DAILY_FIELD_MAP = {
     "AdjC": "AdjustmentClose",
     "AdjVo": "AdjustmentVolume",
     "AdjFactor": "AdjustmentFactor",
+    "Va": "TurnoverValue",
     "ExRT": "ExRightsType",
 }
 V2_MASTER_FIELD_MAP = {
