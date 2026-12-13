@@ -356,3 +356,71 @@ def test_dedupe_records_first_wins():
     assert duplicates == 1
     assert len(unique) == 2
     assert unique[0]["Close"] == 100.0
+
+
+# --- boundary hardening (2026-12-13 isolated review) -------------------
+
+
+def test_client_rejects_unbounded_retry_and_wait_settings():
+    transport = FakeTransport([])
+    for kwargs in (
+        {"max_retries": float("inf")},
+        {"max_retries": -1},
+        {"max_retries": "3"},
+        {"max_retries": True},
+        {"max_pages": 0},
+        {"max_pages": 1.5},
+        {"rate_limit_wait_seconds": float("inf")},
+        {"rate_limit_wait_seconds": float("nan")},
+        {"rate_limit_wait_seconds": "60"},
+    ):
+        with pytest.raises(ValueError):
+            make_client(transport, **kwargs)
+
+
+def test_huge_retry_after_hard_stops_instead_of_sleeping():
+    waits = []
+    transport = FakeTransport(
+        [TransportResponse(429, {}, {"Retry-After": "1e308"})]
+    )
+    client = make_client(transport, sleeper=waits.append)
+    with pytest.raises(RateLimitError):
+        client.get_daily_bars("2026-01-05")
+    assert waits == []
+
+
+def test_dedupe_key_does_not_collide_across_separator_or_type():
+    records = [
+        {"Date": "a|b", "Code": "c"},
+        {"Date": "a", "Code": "b|c"},
+        {"Date": 20260105, "Code": "1"},
+        {"Date": "20260105", "Code": "1"},
+    ]
+    unique, duplicates = dedupe_records(records, ("Date", "Code"))
+    assert len(unique) == 4
+    assert duplicates == 0
+
+
+def test_non_object_response_body_raises_api_error_not_attribute_error():
+    transport = FakeTransport([TransportResponse(200, [1, 2], {})])
+    client = make_client(transport)
+    with pytest.raises(JQuantsApiError):
+        client.get_daily_bars("2026-01-05")
+
+
+def test_auto_detected_data_field_rejects_non_object_records():
+    with pytest.raises(JQuantsApiError):
+        _extract_records({"rows": [1, 2]}, None)
+
+
+def test_pagination_key_must_be_string_or_int():
+    transport = FakeTransport([page([], pagination_key=["a"])])
+    client = make_client(transport)
+    with pytest.raises(PaginationError):
+        client.get_daily_bars("2026-01-05")
+
+
+def test_config_rejects_non_string_api_key():
+    for bad in (123, True, b"key", ["k"]):
+        with pytest.raises(TypeError):
+            JQuantsConfig(api_key=bad)

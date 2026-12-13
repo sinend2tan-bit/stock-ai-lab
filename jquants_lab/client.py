@@ -41,6 +41,10 @@ DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
 MINIMUM_429_WAIT_SECONDS = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_PAGES = 10000
+# A server-supplied Retry-After beyond this is treated as a hard stop
+# (RateLimitError) instead of sleeping effectively forever or retrying
+# earlier than the server asked.
+MAX_429_WAIT_SECONDS = 3600.0
 
 
 class JQuantsError(Exception):
@@ -123,7 +127,9 @@ class JQuantsConfig:
     base_url: str = DEFAULT_BASE_URL
 
     def __post_init__(self) -> None:
-        api_key = (self.api_key or "").strip()
+        if not isinstance(self.api_key, str):
+            raise TypeError("api_key must be a string")
+        api_key = self.api_key.strip()
         if not api_key:
             raise MissingApiKeyError(
                 f"環境変数 {API_KEY_ENV_VAR} が未設定です。"
@@ -178,7 +184,13 @@ def dedupe_records(
             and not (isinstance(value, str) and not value.strip())
             for value in key_values
         ):
-            key = "|".join(str(value) for value in key_values)
+            # Type-tagged JSON key: ("a|b", "c") must not collide with
+            # ("a", "b|c"), and 1 must not collide with "1".
+            key = json.dumps(
+                [[type(value).__name__, value] for value in key_values],
+                sort_keys=True,
+                default=str,
+            )
         else:
             # V2 uses empty strings for some missing fields. Treat those
             # as an unavailable key and fall back to the whole record.
@@ -194,6 +206,8 @@ def dedupe_records(
 def _extract_records(
     body: Mapping[str, Any], data_key: Optional[str]
 ) -> list[Mapping[str, Any]]:
+    if not isinstance(body, Mapping):
+        raise JQuantsApiError(200, "response body is not a JSON object")
     if data_key is not None:
         value = body.get(data_key)
         if not isinstance(value, list):
@@ -210,7 +224,12 @@ def _extract_records(
         raise JQuantsApiError(
             200, f"cannot identify data field in response (candidates={list_fields})"
         )
-    return body[list_fields[0]]
+    value = body[list_fields[0]]
+    if any(not isinstance(record, Mapping) for record in value):
+        raise JQuantsApiError(
+            200, f"response field '{list_fields[0]}' contains a non-object record"
+        )
+    return value
 
 V2_DAILY_FIELD_MAP = {
     "O": "Open",
@@ -269,6 +288,24 @@ class JQuantsClient:
         rate_limit_wait_seconds: float = DEFAULT_RATE_LIMIT_WAIT_SECONDS,
         max_pages: int = DEFAULT_MAX_PAGES,
     ):
+        # Reject non-finite / wrongly typed bounds up front: max_retries=inf
+        # would retry 429 forever, and an infinite wait would hang or raise
+        # OverflowError inside time.sleep.
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+            raise ValueError("max_retries must be a non-negative int")
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+            raise ValueError("max_pages must be a positive int")
+        if (
+            isinstance(rate_limit_wait_seconds, bool)
+            or not isinstance(rate_limit_wait_seconds, (int, float))
+            or not math.isfinite(rate_limit_wait_seconds)
+            or rate_limit_wait_seconds < 0
+            or rate_limit_wait_seconds > MAX_429_WAIT_SECONDS
+        ):
+            raise ValueError(
+                "rate_limit_wait_seconds must be a finite number "
+                f"between 0 and {MAX_429_WAIT_SECONDS}"
+            )
         self._config = config
         self._transport = transport if transport is not None else urllib_transport
         self._sleeper = sleeper if sleeper is not None else time.sleep
@@ -310,9 +347,14 @@ class JQuantsClient:
                 # caller override cause an early retry.
                 wait = max(
                     MINIMUM_429_WAIT_SECONDS,
-                    self._rate_limit_wait_seconds,
+                    float(self._rate_limit_wait_seconds),
                     retry_after if retry_after is not None else 0.0,
                 )
+                if wait > MAX_429_WAIT_SECONDS:
+                    raise RateLimitError(
+                        f"rate limited (429) with required wait over "
+                        f"{MAX_429_WAIT_SECONDS} seconds: path={path}"
+                    )
                 self._sleeper(wait)
                 retries += 1
                 continue
@@ -349,8 +391,13 @@ class JQuantsClient:
             )
             raw_records.extend(page_records)
             next_key = response.body.get("pagination_key")
-            if not next_key:
+            if next_key is None or next_key == "":
                 break
+            if isinstance(next_key, bool) or not isinstance(next_key, (str, int)):
+                raise PaginationError(
+                    f"pagination_key has unexpected type "
+                    f"{type(next_key).__name__}: path={path}"
+                )
             if len(page_records) == 0:
                 anomalies.append("empty page returned with a pagination_key")
             normalized_key = str(next_key)
