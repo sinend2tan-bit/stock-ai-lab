@@ -10,7 +10,7 @@
   このモジュールのテストはすべて合成データ + フェイク transport で行う。
 
 対象エンドポイント (J-Quants V2、Notion のパイロット設計 2026-11-26 に基づく):
-- GET /v2/equities/bars/daily   日足 (date 指定で全銘柄)
+- GET /v2/equities/bars/daily   日足 (date 指定で全銘柄、code + from/to で銘柄別期間)
 - GET /v2/equities/master       銘柄一覧
 - GET /v2/fins/summary          財務サマリー
 
