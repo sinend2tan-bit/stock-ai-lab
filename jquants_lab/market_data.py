@@ -22,6 +22,24 @@ ADJUSTMENT_SCOPE = "splits_reverse_splits_rights_issues_excludes_cash_dividends"
 EX_RIGHTS_TYPES = {"1", "2", "3"}
 
 
+def _field_with_alias(
+    record: Mapping[str, Any],
+    canonical_name: str,
+    source_name: str,
+    index: int,
+) -> Any:
+    """Canonical/source aliases must agree when both are present."""
+    if canonical_name in record and source_name in record:
+        if record[canonical_name] != record[source_name]:
+            raise ValueError(
+                f"record[{index}] has conflicting {canonical_name}/{source_name}"
+            )
+        return record[canonical_name]
+    if canonical_name in record:
+        return record[canonical_name]
+    return record.get(source_name)
+
+
 def extract_adjustment_events(
     records: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -56,14 +74,14 @@ def extract_adjustment_events(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
-        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
+        ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (
             not isinstance(ex_rights_type, str)
             or ex_rights_type not in EX_RIGHTS_TYPES
         ):
             raise ValueError(f"record[{index}] has invalid ExRightsType")
 
-        factor_raw = record.get("AdjustmentFactor", record.get("AdjFactor"))
+        factor_raw = _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index)
         if factor_raw is None:
             if ex_rights_type is not None:
                 raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
@@ -152,12 +170,12 @@ def normalize_daily_bars(
         # A no-trade row may still carry a corporate-action event, and a
         # missing/invalid factor must not be silently treated as "no event".
         adjustment_factor = _number(
-            record.get("AdjustmentFactor", record.get("AdjFactor")),
+            _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index),
             "AdjustmentFactor",
         )
         if adjustment_factor <= 0:
             raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
-        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
+        ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (
             not isinstance(ex_rights_type, str)
             or ex_rights_type not in EX_RIGHTS_TYPES
