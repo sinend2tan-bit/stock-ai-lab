@@ -809,3 +809,88 @@ def test_dedupe_still_removes_exact_non_json_duplicates():
     unique, duplicates = dedupe_records(rows, ("Date", "Code"))
     assert duplicates == 1
     assert len(unique) == 1
+
+
+def test_fetch_all_pages_rejects_paths_that_would_change_host():
+    # base_url + path concatenation: a path not starting with "/" becomes
+    # part of the host ("evil.example/x" -> api.jquants.comevil.example,
+    # "@evil.example/x" -> evil.example via userinfo), leaking x-api-key.
+    for bad_path in [
+        "evil.example/x",
+        "@evil.example/x",
+        "//evil.example/x",
+        "v2/equities/bars/daily",
+        "/v2/x?admin=1",
+        "/v2/x#fragment",
+        "/v2/x y",
+        "/v2/x\\y",
+        "/v2/x\n",
+        "",
+        None,
+        123,
+    ]:
+        transport = FakeTransport([page([])])
+        with pytest.raises(ValueError):
+            make_client(transport).fetch_all_pages(bad_path, data_key="data")
+        assert transport.calls == []
+
+
+def test_fetch_all_pages_rejects_caller_supplied_pagination_key():
+    # A preset pagination_key would silently skip the first pages and the
+    # incomplete result would look complete.
+    transport = FakeTransport([page([])])
+    with pytest.raises(ValueError, match="pagination_key"):
+        make_client(transport).fetch_all_pages(
+            "/v2/equities/bars/daily",
+            params={"pagination_key": "page-99"},
+            data_key="data",
+        )
+    assert transport.calls == []
+
+
+def test_fetch_all_pages_rejects_ambiguous_param_values():
+    for bad_params in [
+        {"a": [1, 2]},
+        {"a": {"b": 1}},
+        {"a": float("nan")},
+        {"a": float("inf")},
+        {"a": True},
+        {"a": None},
+        {1: "x"},
+        {"": "x"},
+        "not-a-mapping",
+    ]:
+        transport = FakeTransport([page([])])
+        with pytest.raises(ValueError):
+            make_client(transport).fetch_all_pages(
+                "/v2/x", params=bad_params, data_key="data"
+            )
+        assert transport.calls == []
+
+
+def test_fetch_all_pages_rejects_invalid_data_key_and_key_fields():
+    for kwargs in [
+        {"data_key": 123},
+        {"data_key": ""},
+        {"key_fields": "Date"},
+        {"key_fields": ()},
+        {"key_fields": ("Date", "Date")},
+        {"key_fields": ("Date", "")},
+    ]:
+        transport = FakeTransport([page([])])
+        with pytest.raises(ValueError):
+            make_client(transport).fetch_all_pages("/v2/x", **kwargs)
+        assert transport.calls == []
+
+
+def test_dedupe_records_rejects_invalid_inputs():
+    for records, key_fields in [
+        ("abc", ("Date",)),
+        ({"a": 1}, ("Date",)),
+        (None, ("Date",)),
+        ([1, 2], ("Date",)),
+        ([{"Date": "2024-01-09"}], "Date"),
+        ([{"Date": "2024-01-09"}], ()),
+    ]:
+        with pytest.raises(ValueError):
+            dedupe_records(records, key_fields)
