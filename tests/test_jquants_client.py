@@ -382,6 +382,41 @@ def test_single_request_does_not_sleep_before_first_request():
     assert clock.waits == []
 
 
+def test_get_trading_calendar_uses_date_range_and_dedupes_by_date():
+    transport = FakeTransport([
+        page([
+            {"Date": "2024-01-08", "HolDiv": "0"},
+            {"Date": "2024-01-09", "HolDiv": "1"},
+            {"Date": "2024-01-10", "HolDiv": "2"},
+            {"Date": "2024-01-11", "HolDiv": "3"},
+        ])
+    ])
+    client = make_client(transport)
+
+    result = client.get_trading_calendar("2024-01-01", "2024-01-31")
+
+    assert result.records == [
+        {"Date": "2024-01-08", "HolDiv": "0"},
+        {"Date": "2024-01-09", "HolDiv": "1"},
+        {"Date": "2024-01-10", "HolDiv": "2"},
+        {"Date": "2024-01-11", "HolDiv": "3"},
+    ]
+    assert result.pages_fetched == 1
+    assert transport.calls[0]["url"].endswith("/v2/markets/calendar")
+    assert transport.calls[0]["params"] == {
+        "from": "2024-01-01",
+        "to": "2024-01-31",
+    }
+
+
+def test_get_trading_calendar_rejects_empty_date_bounds():
+    client = make_client(FakeTransport([]))
+    with pytest.raises(ValueError):
+        client.get_trading_calendar("", "2024-01-31")
+    with pytest.raises(ValueError):
+        client.get_trading_calendar("2024-01-01", " ")
+
+
 # --- errors / key hygiene ------------------------------------------------
 
 
