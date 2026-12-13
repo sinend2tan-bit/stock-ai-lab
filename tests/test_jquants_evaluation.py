@@ -164,3 +164,46 @@ def test_compare_evaluations_returns_deltas_only_for_shared_metrics():
     candidate = EvaluationResult("candidate", {"balanced_accuracy": 0.45})
     deltas = compare_evaluations(baseline, candidate)
     assert deltas == {"balanced_accuracy": pytest.approx(0.05)}
+
+
+def test_forward_returns_rejects_bad_horizon_bool_price_and_overflow():
+    bars = [
+        {"Date": "2024-01-09", "Open": 100.0, "Close": 100.0},
+        {"Date": "2024-01-10", "Open": True, "Close": 2.0},
+    ]
+    assert forward_returns(bars, horizon=1) == []
+    bars[1] = {"Date": "2024-01-10", "Open": 5e-324, "Close": 1e308}
+    assert forward_returns(bars, horizon=1) == []
+    for bad in (True, 1.5, "1", 0):
+        with pytest.raises(ValueError):
+            forward_returns(bars, horizon=bad)
+
+
+def test_split_and_point_in_time_reject_datetime_and_huge_embargo():
+    from datetime import datetime
+
+    with pytest.raises(ValueError):
+        chronological_split(
+            [],
+            date_of=lambda item: item,
+            train_until=datetime(2024, 1, 19),
+            validation_until=date(2024, 1, 29),
+        )
+    with pytest.raises(ValueError):
+        chronological_split(
+            [],
+            date_of=lambda item: item,
+            train_until=date(2024, 1, 19),
+            validation_until=date(2024, 1, 29),
+            embargo_days=10**12,
+        )
+    with pytest.raises(ValueError):
+        assert_point_in_time(["2024-02-09"], date(2024, 2, 13))
+
+
+def test_classification_metrics_dedupes_labels_and_rejects_unhashable():
+    metrics = classification_metrics([1], [1], labels=(1, 1))
+    assert metrics["balanced_accuracy"] == 1.0
+    assert list(metrics["per_label"]) == [1]
+    with pytest.raises(ValueError):
+        classification_metrics([1], [1], labels=([1],))

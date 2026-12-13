@@ -38,11 +38,16 @@ def chronological_split(
     ラベル期間の重複をpurgeするものではない。
     元の並び順を保ち、入力日付が逆行する場合は停止する。
     """
+    if type(train_until) is not date or type(validation_until) is not date:
+        raise ValueError("train_until and validation_until must be dates")
     if validation_until <= train_until:
         raise ValueError("validation_until must be after train_until")
     if not isinstance(embargo_days, int) or isinstance(embargo_days, bool) or embargo_days < 0:
         raise ValueError("embargo_days must be a non-negative integer")
-    embargo = timedelta(days=embargo_days)
+    try:
+        embargo = timedelta(days=embargo_days)
+    except OverflowError as exc:
+        raise ValueError("embargo_days is too large") from exc
     train: list[Any] = []
     validation: list[Any] = []
     test: list[Any] = []
@@ -82,6 +87,10 @@ def assert_point_in_time(
     財務データでは開示日 (DisclosedDate) を available date として渡すこと。
     後日修正された値を「当時知っていた」ことにしないための検査。
     """
+    if type(prediction_date) is not date or any(
+        type(d) is not date for d in available_dates
+    ):
+        raise ValueError("available_dates and prediction_date must be dates")
     future = [d for d in available_dates if d > prediction_date]
     if future:
         raise ValueError(
@@ -104,8 +113,12 @@ def forward_returns(
     日付は一意・昇順、価格は正の有限値でなければならない。
     期間不足や無効価格のサンプルは結果に含めない。
     """
-    if horizon < 1:
-        raise ValueError("horizon must be >= 1")
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon < 1:
+        raise ValueError("horizon must be a positive integer")
+    if isinstance(bars, (str, bytes)) or not isinstance(bars, Sequence):
+        raise ValueError("bars must be a sequence of mappings")
+    if any(not isinstance(bar, Mapping) for bar in bars):
+        raise ValueError("bars must be a sequence of mappings")
 
     previous_day: Optional[date] = None
     for bar in bars:
@@ -121,6 +134,8 @@ def forward_returns(
         previous_day = day
 
     def positive_finite_price(value: Any) -> Optional[float]:
+        if isinstance(value, bool):
+            return None
         try:
             price = float(value)
         except (TypeError, ValueError, OverflowError):
@@ -138,6 +153,9 @@ def forward_returns(
         exit_price = positive_finite_price(bars[exit_index].get("Close"))
         if entry_price is None or exit_price is None:
             continue
+        forward_return = exit_price / entry_price - 1.0
+        if not math.isfinite(forward_return):
+            continue
         results.append(
             {
                 "date": bars[index].get("Date"),
@@ -145,7 +163,7 @@ def forward_returns(
                 "exit_date": bars[exit_index].get("Date"),
                 "entry_price": entry_price,
                 "exit_price": exit_price,
-                "forward_return": exit_price / entry_price - 1.0,
+                "forward_return": forward_return,
             }
         )
     return results
@@ -159,6 +177,11 @@ def classification_metrics(
     """バランス精度とクラス別 precision/recall を計算する (sklearn 不要)。"""
     if len(y_true) != len(y_pred):
         raise ValueError("y_true and y_pred must have the same length")
+    try:
+        unique_labels = list(dict.fromkeys(labels))
+    except TypeError as exc:
+        raise ValueError("labels must be hashable") from exc
+    labels = unique_labels
     per_label: dict[Any, dict[str, float]] = {}
     recalls: list[float] = []
     for label in labels:
