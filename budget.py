@@ -73,7 +73,7 @@ def affordable_units(budget, close):
     """予算で買える単元数（切り捨て）。計算できない場合は None。"""
     cost = _unit_cost_decimal(close)
     amount = _as_finite_decimal(budget)
-    if cost is None or amount is None or amount < 0:
+    if cost is None or unit_cost_jp(close) is None or amount is None or amount < 0:
         return None
     # 先に上限と比較し、極端に大きな商を計算しない。
     # Decimalで計算することで、1.1円×100株=110円などの境界を
