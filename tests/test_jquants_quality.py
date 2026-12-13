@@ -125,3 +125,45 @@ def test_financials_duplicates_by_disclosure_number():
     fins = make_financials()
     report = validate_financials(fins + fins[:1])
     assert report.duplicate_count == 1
+
+
+def test_bool_price_and_invalid_volume_or_adjusted_are_not_clean():
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0] = dict(bars[0], Open=True, High=True, Low=True, Close=True)
+    assert not validate_bars(bars).is_clean
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0] = dict(bars[0], Volume="abc")
+    assert not validate_bars(bars).is_clean
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0] = dict(
+        bars[0],
+        AdjustmentOpen="x",
+        AdjustmentHigh=-1,
+        AdjustmentLow=0,
+        AdjustmentClose=float("nan"),
+    )
+    report = validate_bars(bars)
+    assert not report.has_adjusted_series
+    assert not report.is_clean
+
+
+def test_validate_bars_rejects_bad_container_and_gap_type():
+    import pytest
+
+    with pytest.raises(ValueError):
+        validate_bars(None)
+    with pytest.raises(ValueError):
+        validate_bars([123])
+    with pytest.raises(ValueError):
+        validate_bars(make_daily_bars(days=1), max_gap_days="5")
+    with pytest.raises(ValueError):
+        validate_bars(make_daily_bars(days=1), max_gap_days=-1)
+
+
+def test_non_string_code_is_missing_and_empty_financials_not_safe():
+    bars = make_daily_bars(codes=("7203",), days=1)
+    bars[0] = dict(bars[0], Code=7203)
+    report = validate_bars(bars)
+    assert report.missing_field_counts.get("Code") == 1
+    assert not report.is_clean
+    assert not validate_financials([]).is_point_in_time_safe

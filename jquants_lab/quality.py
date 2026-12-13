@@ -13,6 +13,25 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Mapping, Sequence
 
+
+def _require_records(records: Any) -> list[Mapping[str, Any]]:
+    if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
+        raise ValueError("records must be a sequence of mappings")
+    checked = list(records)
+    if any(not isinstance(record, Mapping) for record in checked):
+        raise ValueError("records must be a sequence of mappings")
+    return checked
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
 RAW_PRICE_FIELDS = ("Open", "High", "Low", "Close")
 ADJUSTED_PRICE_FIELDS = (
     "AdjustmentOpen",
@@ -80,6 +99,13 @@ def validate_bars(
     max_gap_days: 同一銘柄でこの日数を超える日付間隔を gap として報告する
     (週末+祝日程度は通常範囲として既定 5 日)。
     """
+    if (
+        not isinstance(max_gap_days, int)
+        or isinstance(max_gap_days, bool)
+        or max_gap_days < 0
+    ):
+        raise ValueError("max_gap_days must be a non-negative integer")
+    records = _require_records(records)
     report = BarsQualityReport(total_records=len(records))
     key_counter: Counter[str] = Counter()
     dates_by_code: dict[str, list[date]] = {}
@@ -97,28 +123,45 @@ def validate_bars(
                 )
         if all(_has_value(record.get(name)) for name in RAW_PRICE_FIELDS):
             report.has_raw_series = True
-        if all(_has_value(record.get(name)) for name in ADJUSTED_PRICE_FIELDS):
+        adjusted_values = [
+            _finite_number(record.get(name)) for name in ADJUSTED_PRICE_FIELDS
+        ]
+        if all(
+            value is not None and value > 0 for value in adjusted_values
+        ):
             report.has_adjusted_series = True
+        for name, value in zip(ADJUSTED_PRICE_FIELDS, adjusted_values):
+            if (
+                name in record
+                and record.get(name) is not None
+                and _has_value(record.get(name))
+                and (value is None or value <= 0)
+            ):
+                report.invalid_numeric_count += 1
+        if "Volume" in record and record.get("Volume") is not None:
+            volume = _finite_number(record.get("Volume"))
+            if volume is None or volume < 0:
+                report.invalid_numeric_count += 1
 
         code = record.get("Code")
+        if code is not None and not isinstance(code, str):
+            report.missing_field_counts["Code"] = (
+                report.missing_field_counts.get("Code", 0) + 1
+            )
         day = _parse_date(record.get("Date"))
         if record.get("Date") is not None and day is None:
             report.invalid_date_count += 1
-        if code is not None and day is not None:
-            key_counter[f"{record.get('Date')}|{code}"] += 1
-            dates_by_code.setdefault(str(code), []).append(day)
+        if isinstance(code, str) and code.strip() and day is not None:
+            key_counter[(day.isoformat(), code)] += 1
+            dates_by_code.setdefault(code, []).append(day)
 
         numeric_values: dict[str, float] = {}
         for name in RAW_PRICE_FIELDS:
             value = record.get(name)
             if value is None:
                 continue
-            try:
-                numeric = float(value)
-            except (TypeError, ValueError, OverflowError):
-                report.invalid_numeric_count += 1
-                continue
-            if not math.isfinite(numeric):
+            numeric = _finite_number(value)
+            if numeric is None:
                 report.invalid_numeric_count += 1
                 continue
             numeric_values[name] = numeric
@@ -176,7 +219,8 @@ class FinancialsQualityReport:
     def is_point_in_time_safe(self) -> bool:
         """開示日が欠落・不正な行は利用可能時点を再現できないため安全でない。"""
         return (
-            self.missing_disclosure_date_count == 0
+            self.total_records > 0
+            and self.missing_disclosure_date_count == 0
             and self.invalid_disclosure_date_count == 0
             and self.missing_code_count == 0
         )
@@ -191,6 +235,7 @@ def validate_financials(
     単四半期値を混同しないよう、値そのものの解釈は行わず、開示日と銘柄の
     欠落・重複だけを数える。
     """
+    records = _require_records(records)
     report = FinancialsQualityReport(total_records=len(records))
     counter: Counter[str] = Counter()
     for record in records:
@@ -199,10 +244,11 @@ def validate_financials(
             report.missing_disclosure_date_count += 1
         elif _parse_date(disclosed_date) is None:
             report.invalid_disclosure_date_count += 1
-        if not _has_value(record.get("Code")):
+        code = record.get("Code")
+        if not (isinstance(code, str) and code.strip()):
             report.missing_code_count += 1
         number = record.get("DisclosureNumber")
-        if number is not None:
+        if _has_value(number) and not isinstance(number, bool):
             counter[str(number)] += 1
     report.duplicate_count = sum(
         count - 1 for count in counter.values() if count > 1
