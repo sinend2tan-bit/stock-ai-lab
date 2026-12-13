@@ -384,7 +384,7 @@ def test_invalid_monotonic_clock_fails_closed_before_transport(bad_clock):
 
 
 def test_monotonic_clock_is_rechecked_after_pacing_sleep():
-    values = iter([0.0, 0.0, float("nan")])
+    values = iter([0.0, 0.0, 0.0, float("nan")])
     transport = FakeTransport([page(make_daily_bars(days=1))])
     client = make_client(transport, clock=lambda: next(values), sleeper=lambda _seconds: None)
 
