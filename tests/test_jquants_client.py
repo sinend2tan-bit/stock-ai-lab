@@ -372,10 +372,22 @@ def test_free_plan_paces_all_pages_to_no_more_than_five_requests_per_rolling_min
 
 
 
-@pytest.mark.parametrize("bad_clock", [float("nan"), float("inf"), float("-inf"), True, "invalid", 10**5000])
+@pytest.mark.parametrize("bad_clock", [float("nan"), float("inf"), float("-inf"), True, "invalid"])
 def test_invalid_monotonic_clock_fails_closed_before_transport(bad_clock):
     transport = FakeTransport([page(make_daily_bars(days=1))])
     client = make_client(transport, clock=lambda: bad_clock)
+
+    with pytest.raises(RateLimitError, match="monotonic clock"):
+        client.get_daily_bars("2024-01-09")
+
+    assert transport.calls == []
+
+
+
+
+def test_oversized_integer_clock_fails_closed_before_transport():
+    transport = FakeTransport([page(make_daily_bars(days=1))])
+    client = make_client(transport, clock=lambda: 10**5000)
 
     with pytest.raises(RateLimitError, match="monotonic clock"):
         client.get_daily_bars("2024-01-09")
