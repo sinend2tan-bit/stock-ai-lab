@@ -53,8 +53,19 @@ def test_no_trade_all_null_row_is_skipped_but_partial_null_is_rejected():
     no_trade = {
         "Date": "2024-01-10", "Code": "7203",
         "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 1.0,
     }
     assert normalize_daily_bars([no_trade]) == []
+    missing_factor = dict(no_trade)
+    missing_factor.pop("AdjustmentFactor")
+    with pytest.raises(ValueError, match="AdjustmentFactor"):
+        normalize_daily_bars([missing_factor])
+    unknown_event = dict(no_trade, ExRT="4")
+    with pytest.raises(ValueError, match="invalid ExRightsType"):
+        normalize_daily_bars([unknown_event])
+    ambiguous_event = dict(no_trade, AdjustmentFactor=0.5)
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        normalize_daily_bars([ambiguous_event])
     partial = dict(record, Close=None)
     with pytest.raises(ValueError, match="incomplete raw OHLC/Volume"):
         normalize_daily_bars([partial])
@@ -157,6 +168,15 @@ def test_extract_adjustment_events_preserves_no_trade_event_rows():
 def test_extract_adjustment_events_ignores_no_action_rows():
     record = make_daily_bars(codes=("7203",), days=1)[0]
     assert extract_adjustment_events([record]) == []
+
+
+def test_extract_adjustment_events_rejects_missing_factor_even_without_event_type():
+    no_trade = {
+        "Date": "2024-01-10", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+    }
+    with pytest.raises(ValueError, match="missing AdjustmentFactor"):
+        extract_adjustment_events([no_trade])
 
 
 @pytest.mark.parametrize("bad_type", ["0", "4", 1, True, "split"])
