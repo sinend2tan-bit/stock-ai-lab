@@ -338,12 +338,12 @@ class JQuantsClient:
         return None
 
     def _get(self, path: str, params: Mapping[str, Any]) -> TransportResponse:
-        # The account-wide Free limit is 5 requests/minute. Serialize this
-        # client's requests (including pagination and 429 cooldowns).
-        with self._request_pace_lock:
-            url = self._config.base_url + path
-            retries = 0
-            while True:
+        url = self._config.base_url + path
+        retries = 0
+        while True:
+            # The account-wide Free limit is 5 requests/minute. Serialize this
+            # client's requests, including pagination and 429 cooldowns.
+            with self._request_pace_lock:
                 now = self._clock()
                 if self._last_request_started_at is not None:
                     wait_for_pacing = MINIMUM_REQUEST_INTERVAL_SECONDS - (
@@ -353,9 +353,10 @@ class JQuantsClient:
                         self._sleeper(wait_for_pacing)
                 self._last_request_started_at = self._clock()
                 response = self._transport("GET", url, self._headers(), params)
-            if response.status_code == 200:
-                return response
-            if response.status_code == 429:
+                if response.status_code == 200:
+                    return response
+                if response.status_code != 429:
+                    raise JQuantsApiError(response.status_code, path)
                 if retries >= self._max_retries:
                     raise RateLimitError(
                         f"rate limited (429) after {retries} retries: path={path}"
@@ -377,12 +378,8 @@ class JQuantsClient:
                     )
                 self._sleeper(wait)
                 # The 60s+ cooldown already satisfies the 12.1s pacing rule.
-                # Keep the lock held so another thread cannot use this client
-                # during the cooldown and invalidate that guarantee.
                 self._last_request_started_at = None
-                retries += 1
-                continue
-            raise JQuantsApiError(response.status_code, path)
+            retries += 1
 
     def fetch_all_pages(
         self,
