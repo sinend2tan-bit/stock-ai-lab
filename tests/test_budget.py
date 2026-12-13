@@ -158,3 +158,19 @@ def test_within_budget_is_independent_of_unit_count_display_cap():
     assert budget.count_within_budget(rows, amount) == 1
     top = budget.top_affordable(rows, amount)
     assert [row["コード"] for row in top] == ["SYNTH"]
+
+
+def test_decimal_price_boundaries_do_not_understate_affordability():
+    # 二進floatでは1.1 * 100が110.00000000000001となり、
+    # 予算110円でも1単元不可と誤判定されることがある。
+    for close, unit_cost in [(1.1, 110), (0.07, 7), (1.09, 109), (2.18, 218)]:
+        assert budget.unit_cost_jp(close) == float(unit_cost)
+        assert budget.affordable_units(unit_cost, close) == 1
+        assert budget.within_budget(unit_cost, close) is True
+        assert budget.within_budget(unit_cost - 1, close) is False
+
+    rows = [{"コード": "SYNTH", "終値": 1.1}]
+    enriched = budget.with_budget_columns(rows, 110)
+    assert enriched[0][budget.COLUMN_UNITS] == 1
+    assert enriched[0][budget.COLUMN_WITHIN] == "○"
+    assert [row["コード"] for row in budget.top_affordable(rows, 110)] == ["SYNTH"]
