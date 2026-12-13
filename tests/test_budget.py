@@ -174,3 +174,20 @@ def test_decimal_price_boundaries_do_not_understate_affordability():
     assert enriched[0][budget.COLUMN_UNITS] == 1
     assert enriched[0][budget.COLUMN_WITHIN] == "○"
     assert [row["コード"] for row in budget.top_affordable(rows, 110)] == ["SYNTH"]
+
+def test_decimal_and_integer_inputs_keep_their_original_precision():
+    from decimal import Decimal
+
+    close = Decimal("1.234567890123456789")
+    unit_cost = close * 100
+    just_below = unit_cost - Decimal("0.000000000000000001")
+
+    assert budget.affordable_units(unit_cost, close) == 1
+    assert budget.within_budget(unit_cost, close) is True
+    assert budget.affordable_units(just_below, close) == 0
+    assert budget.within_budget(just_below, close) is False
+
+    # A binary float conversion rounds this integer down by one.
+    exact_budget = 10**16 + 1
+    assert budget.affordable_units(exact_budget, 0.01) == exact_budget
+    assert budget.within_budget(exact_budget, 0.01) is True
