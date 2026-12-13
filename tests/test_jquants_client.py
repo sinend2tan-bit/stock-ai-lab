@@ -371,6 +371,31 @@ def test_free_plan_paces_all_pages_to_no_more_than_five_requests_per_rolling_min
     assert clock.waits == pytest.approx([12.1] * 5)
 
 
+
+@pytest.mark.parametrize("bad_clock", [float("nan"), float("inf"), float("-inf"), True, "invalid"])
+def test_invalid_monotonic_clock_fails_closed_before_transport(bad_clock):
+    transport = FakeTransport([page(make_daily_bars(days=1))])
+    client = make_client(transport, clock=lambda: bad_clock)
+
+    with pytest.raises(RateLimitError, match="monotonic clock"):
+        client.get_daily_bars("2024-01-09")
+
+    assert transport.calls == []
+
+
+def test_monotonic_clock_is_rechecked_after_pacing_sleep():
+    values = iter([0.0, 0.0, 0.0, float("nan")])
+    transport = FakeTransport([page(make_daily_bars(days=1))])
+    client = make_client(transport, clock=lambda: next(values), sleeper=lambda _seconds: None)
+
+    client.get_daily_bars("2024-01-09")
+    with pytest.raises(RateLimitError, match="monotonic clock"):
+        client.get_daily_bars("2024-01-09")
+
+    assert len(transport.calls) == 1
+
+
+
 def test_single_request_does_not_sleep_before_first_request():
     clock = FakeClock()
     transport = FakeTransport([page(make_daily_bars(days=1))], clock=clock)
