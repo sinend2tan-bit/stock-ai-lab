@@ -67,7 +67,7 @@ def extract_adjustment_events(
         if factor_raw is None:
             if ex_rights_type is not None:
                 raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
-            continue
+            raise ValueError(f"record[{index}] is missing AdjustmentFactor")
         factor = _number(factor_raw, "AdjustmentFactor")
         if factor <= 0:
             raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
@@ -148,6 +148,24 @@ def normalize_daily_bars(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
+        # Validate event metadata before dropping a no-trade OHLCV row.
+        # A no-trade row may still carry a corporate-action event, and a
+        # missing/invalid factor must not be silently treated as "no event".
+        adjustment_factor = _number(
+            record.get("AdjustmentFactor", record.get("AdjFactor")),
+            "AdjustmentFactor",
+        )
+        if adjustment_factor <= 0:
+            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
+        if ex_rights_type is not None and (
+            not isinstance(ex_rights_type, str)
+            or ex_rights_type not in EX_RIGHTS_TYPES
+        ):
+            raise ValueError(f"record[{index}] has invalid ExRightsType")
+        if adjustment_factor != 1.0 and ex_rights_type is None:
+            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
+
         raw_ohlc = [record.get(name) for name in RAW_FIELDS]
         source_volume = record.get("Volume")
         raw_volume = record.get(volume_field)
@@ -177,20 +195,6 @@ def normalize_daily_bars(
         volume = _number(raw_volume, volume_field, allow_none=True)
         if volume is not None and volume < 0:
             raise ValueError(f"record[{index}] has negative volume")
-
-        adjustment_factor = _number(
-            record.get("AdjustmentFactor"), "AdjustmentFactor"
-        )
-        if adjustment_factor <= 0:
-            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
-        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
-        if ex_rights_type is not None and (
-            not isinstance(ex_rights_type, str)
-            or ex_rights_type not in EX_RIGHTS_TYPES
-        ):
-            raise ValueError(f"record[{index}] has invalid ExRightsType")
-        if adjustment_factor != 1.0 and ex_rights_type is None:
-            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
 
         normalized.append({
             "Date": day.isoformat(),
