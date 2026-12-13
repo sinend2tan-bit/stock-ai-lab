@@ -19,6 +19,72 @@ ADJUSTED_FIELDS = (
     "AdjustmentClose",
 )
 ADJUSTMENT_SCOPE = "splits_reverse_splits_rights_issues_excludes_cash_dividends"
+EX_RIGHTS_TYPES = {"1", "2", "3"}
+
+
+def extract_adjustment_events(
+    records: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Extract corporate-action factors before no-trade rows are discarded.
+
+    Call this on original API records before normalize_daily_bars(). A
+    no-trade row can still carry an ex-rights factor needed for point-in-time
+    reconstruction, even though the normalizer omits its OHLCV row.
+    """
+    if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
+        raise ValueError("records must be a sequence of mappings")
+
+    events: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, Mapping):
+            raise ValueError(f"record[{index}] must be a mapping")
+        raw_day = record.get("Date")
+        if not isinstance(raw_day, str):
+            raise ValueError(f"record[{index}].Date must be an ISO date")
+        try:
+            day = date.fromisoformat(raw_day)
+        except ValueError as exc:
+            raise ValueError(f"record[{index}].Date must be a valid ISO date") from exc
+        if day.isoformat() != raw_day:
+            raise ValueError(f"record[{index}].Date must use YYYY-MM-DD")
+        code = record.get("Code")
+        if not isinstance(code, str) or not code or code != code.strip():
+            raise ValueError(f"record[{index}].Code must be a non-empty string")
+        key = (day.isoformat(), code)
+        if key in seen:
+            raise ValueError(f"duplicate daily bar: {key}")
+        seen.add(key)
+
+        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
+        if ex_rights_type is not None and (
+            not isinstance(ex_rights_type, str)
+            or ex_rights_type not in EX_RIGHTS_TYPES
+        ):
+            raise ValueError(f"record[{index}] has invalid ExRightsType")
+
+        factor_raw = record.get("AdjustmentFactor", record.get("AdjFactor"))
+        if factor_raw is None:
+            if ex_rights_type is not None:
+                raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
+            continue
+        factor = _number(factor_raw, "AdjustmentFactor")
+        if factor <= 0:
+            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        if factor != 1.0 and ex_rights_type is None:
+            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
+        if ex_rights_type is not None:
+            events.append({
+                "Date": day.isoformat(),
+                "Code": code,
+                "AdjustmentFactor": factor,
+                "ExRightsType": ex_rights_type,
+            })
+
+    events.sort(key=lambda row: (row["Code"], row["Date"]))
+    return events
+
+
 
 
 def _number(value: Any, field: str, *, allow_none: bool = False) -> float | None:
@@ -117,6 +183,14 @@ def normalize_daily_bars(
         )
         if adjustment_factor <= 0:
             raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        ex_rights_type = record.get("ExRightsType", record.get("ExRT"))
+        if ex_rights_type is not None and (
+            not isinstance(ex_rights_type, str)
+            or ex_rights_type not in EX_RIGHTS_TYPES
+        ):
+            raise ValueError(f"record[{index}] has invalid ExRightsType")
+        if adjustment_factor != 1.0 and ex_rights_type is None:
+            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
 
         normalized.append({
             "Date": day.isoformat(),
@@ -127,6 +201,7 @@ def normalize_daily_bars(
             "Close": close,
             "Volume": volume,
             "AdjustmentFactor": adjustment_factor,
+            "ExRightsType": ex_rights_type,
             "Provider": "J-Quants",
             "PriceBasis": price_basis,
             "AdjustmentScope": (
