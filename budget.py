@@ -62,7 +62,9 @@ def unit_cost_jp(close):
     except (OverflowError, ValueError):
         return None
     # 有限な終値でも100倍でfloatのinfになる場合はNone。
-    if not math.isfinite(result):
+    if not math.isfinite(result) or result <= 0:
+        # 正のDecimalでもfloatへ変換したとき0へunderflowする場合は、
+        # 表示金額として表現不能なのでNoneにする。
         return None
     return result
 
