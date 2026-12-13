@@ -153,3 +153,62 @@ def test_scoring_frame_empty_when_all_price_rows_are_invalid():
     assert list(result.columns) == ["Open", "High", "Low", "Close", "Volume"]
 
 
+
+
+def test_assess_empty_frame_is_not_clean():
+    report, reasons, error = analysis_quality.assess(frame().iloc[0:0], "7203.T")
+    assert report is None
+    assert reasons == []
+    assert error == "取得データが空です"
+
+
+def test_scoring_frame_restarts_after_ohlc_contradiction():
+    raw = frame()
+    raw.iloc[2, raw.columns.get_loc("High")] = 90.0
+    result = analysis_quality.scoring_frame(raw)
+    assert list(result["Close"]) == [103.0, 104.0, 105.0]
+
+
+def test_scoring_frame_empty_when_latest_bar_contradicts_itself():
+    raw = frame()
+    raw.iloc[-1, raw.columns.get_loc("Low")] = 999.0
+    assert analysis_quality.scoring_frame(raw).empty
+
+
+def test_scoring_frame_bool_price_is_not_one_yen():
+    raw = frame()
+    raw["Close"] = raw["Close"].astype(object)
+    raw.iloc[-1, raw.columns.get_loc("Close")] = True
+    assert analysis_quality.scoring_frame(raw).empty
+
+
+def test_scoring_frame_rejects_non_datetime_index():
+    raw = frame()
+    raw.index = pd.Index([str(value.date()) for value in raw.index])
+    assert analysis_quality.scoring_frame(raw).empty
+
+
+def test_scoring_frame_rejects_nat_duplicate_and_reversed_index():
+    raw = frame()
+    idx = list(raw.index)
+    idx[3] = pd.NaT
+    raw.index = pd.DatetimeIndex(idx)
+    assert analysis_quality.scoring_frame(raw).empty
+
+    raw = frame()
+    idx = list(raw.index)
+    idx[3] = idx[2]
+    raw.index = pd.DatetimeIndex(idx)
+    assert analysis_quality.scoring_frame(raw).empty
+
+    assert analysis_quality.scoring_frame(frame().iloc[::-1]).empty
+
+
+def test_scoring_frame_invalid_volume_becomes_unknown_not_zero():
+    raw = frame()
+    raw["Volume"] = [1000, -5, float("inf"), True, "x", 0]
+    result = analysis_quality.scoring_frame(raw)
+    assert len(result) == len(raw)
+    assert result["Volume"].iloc[0] == 1000
+    assert result["Volume"].iloc[1:5].isna().all()
+    assert result["Volume"].iloc[5] == 0
