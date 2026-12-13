@@ -29,6 +29,11 @@
 - `tests/test_scoring_v2.py` : 新仕様（V2）方向判定の単体テスト（ネットワークなしで実行できます）
 - `tests/test_verification_a.py` : 検証Aの単体テスト（ネットワークなしで実行できます）
 - `tests/test_run_verification_a.py` : 検証Aの実行入口（run_verification_a.py）の単体テスト（ネットワークなしで実行できます）
+- `tests/test_analysis_quality.py` : スコア計算入力の品質判定・fail-closed前処理テスト（ネットワークなし）
+- `tests/test_budget.py` : 予算・購入可能株数の表示計算テスト（ネットワークなし）
+- `tests/test_risk_calculator.py` : 現物株の許容損失・購入可能株数の境界テスト（ネットワークなし）
+- `tests/test_app_phase_a_ui.py`、`tests/test_app_phase_b_*.py`、`tests/test_app_usability.py` : UI状態保持・入力切替・画面操作のAppTest（ネットワークなし）
+- `tests/test_jquants_*.py` : J-Quants準備モジュールのclient・品質・評価・合成データ・OHLCV/イベント正規化テスト（fake transport/合成データのみ、実APIなし）
 - `tests/test_app_smoke.py` : アプリ画面のスモークテスト（ネットワークなしで実行できます）
 - `tests/manual_live_fetch_check.py` : 実データ取得の手動確認スクリプト（単体テストには含まれません）
 - `.gitignore` : 不要ファイル除外
