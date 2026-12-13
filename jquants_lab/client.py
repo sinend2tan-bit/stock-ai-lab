@@ -218,6 +218,23 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(_canonical_value(value), sort_keys=True, separators=(",", ":"))
 
 
+def _validate_key_fields(key_fields: Sequence[str]) -> tuple[str, ...]:
+    """key_fieldsを検証する。文字列を渡すと1文字ずつ分解され無言で誤動作する。"""
+    if isinstance(key_fields, (str, bytes)) or not isinstance(
+        key_fields, Sequence
+    ):
+        raise ValueError("key_fields must be a sequence of field names")
+    fields = tuple(key_fields)
+    if not fields or any(
+        not isinstance(name, str) or not name or name != name.strip()
+        for name in fields
+    ):
+        raise ValueError("key_fields must contain non-empty field names")
+    if len(set(fields)) != len(fields):
+        raise ValueError("key_fields must not contain duplicates")
+    return fields
+
+
 def dedupe_records(
     records: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
@@ -227,6 +244,13 @@ def dedupe_records(
     別リクエスト・別取得日のrevision競合は検出しない。append-only保存層で
     snapshot/retrieval identityを含めて別途検証すること。
     """
+    key_fields = _validate_key_fields(key_fields)
+    if isinstance(records, (str, bytes, Mapping)) or not isinstance(
+        records, Sequence
+    ):
+        raise ValueError("records must be a sequence of mappings")
+    if any(not isinstance(record, Mapping) for record in records):
+        raise ValueError("records must contain only mappings")
     seen: dict[str, str] = {}
     seen_records: dict[str, dict[str, Any]] = {}
     unique: list[dict[str, Any]] = []
@@ -481,6 +505,66 @@ class JQuantsClient:
                 self._last_request_started_at = None
             retries += 1
 
+    @staticmethod
+    def _validate_request_path(path: str) -> str:
+        """公式ホスト以外へAPIキーを送らないよう、pathを通信前に検証する。
+
+        base_url + path の単純連結のため、"/" で始まらない path は
+        ホスト名の一部になる ("evil.example/x" -> api.jquants.comevil.example、
+        "@evil.example/x" -> userinfo として解釈され evil.example がホスト)。
+        クエリ・フラグメント・空白・制御文字の混入も拒否する。
+        """
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or any(
+                char in path
+                for char in ("?", "#", "\\", " ", "\t", "\r", "\n")
+            )
+            or any(ord(char) < 0x20 or ord(char) == 0x7F for char in path)
+        ):
+            raise ValueError(
+                "path must be an absolute API path starting with a single '/'"
+            )
+        return path
+
+    @staticmethod
+    def _validate_request_params(
+        params: Optional[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """クエリパラメータを通信前に検証する。
+
+        呼び出し側が pagination_key を渡すと先頭ページを無言で読み飛ばし、
+        不完全な取得を完了と誤認するため拒否する。値の型も文字列化で
+        曖昧になる list/dict/bool/非有限 float を拒否する。
+        """
+        if params is None:
+            return {}
+        if not isinstance(params, Mapping):
+            raise ValueError("params must be a mapping")
+        validated: dict[str, Any] = {}
+        for name, value in params.items():
+            if not isinstance(name, str) or not name or name != name.strip():
+                raise ValueError("params keys must be non-empty strings")
+            if name == "pagination_key":
+                raise ValueError(
+                    "params must not contain pagination_key; "
+                    "paging is managed by fetch_all_pages"
+                )
+            if isinstance(value, bool) or not isinstance(
+                value, (str, int, float)
+            ):
+                raise ValueError(
+                    f"params[{name!r}] must be a string or finite number"
+                )
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(
+                    f"params[{name!r}] must be a string or finite number"
+                )
+            validated[name] = value
+        return validated
+
     def fetch_all_pages(
         self,
         path: str,
@@ -489,7 +573,16 @@ class JQuantsClient:
         key_fields: Sequence[str] = ("Date", "Code"),
     ) -> FetchResult:
         """pagination_key をたどって全ページ取得し、重複を除いて返す。"""
-        current_params: dict[str, Any] = dict(params or {})
+        path = self._validate_request_path(path)
+        current_params = self._validate_request_params(params)
+        if data_key is not None and (
+            not isinstance(data_key, str)
+            or not data_key
+            or data_key != data_key.strip()
+        ):
+            raise ValueError("data_key must be a non-empty string or None")
+        # 取得後に dedupe で失敗するとレート制限枠を無駄にするため先に検証する。
+        key_fields = _validate_key_fields(key_fields)
         raw_records: list[Mapping[str, Any]] = []
         request_log: list[dict[str, Any]] = []
         anomalies: list[str] = []
