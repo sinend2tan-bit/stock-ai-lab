@@ -57,6 +57,18 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
   等の内部名を追加する。
 - 財務サマリーの数値項目はJSON文字列、欠損値は空文字列で返る仕様のため、
   品質検査では空文字列も欠損/無効値として扱う。
+- 日足V2の `ExRT` は内部名 `ExRightsType` に正規化する。`dedupe_records()` は
+  同一Date/Codeキーでpayloadが完全一致する場合だけ重複除去し、価格・出来高・
+  AdjFactor・ExRT等が異なる競合行は `ConflictingDuplicateRecordError` で停止する。
+  最初の行を黙って採用することはしない。
+- Point-in-time用イベントを扱う場合は、正規化でno-trade行を落とす前に
+  `extract_adjustment_events(original_records)` を呼び、no-trade行に含まれる
+  ExRT/AdjustmentFactorも抽出する。これは純粋な抽出関数であり、保存・revision管理・
+  as-of選択・価格/出来高のpoint-in-time再構成はまだ実装していない。
+- `normalize_daily_bars()` はno-trade行を除外する前にAdjustmentFactor/ExRightsTypeを
+  検証し、factor欠損・未知ExRT・非unit factorでExRT欠落をfail-closedにする。
+  公式仕様はno-trade時のOHLC/Vo/VaのNullを規定するが、AdjFactorのno-trade時の
+  nullabilityは明記していないため、この厳格な扱いは実API未検証の保守的契約である。
 - 公式仕様はコードに反映したが、実API応答の実地確認は未実施。初回Pilotは
   別途承認後に、少量・読み取り専用で実施する。
 - Free プラン: 5 リクエスト/分（アカウント単位。キーを増やしても増えない）。
@@ -87,7 +99,7 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
 リポジトリ直下で:
 
 ```bash
-python -m pytest tests/test_jquants_client.py tests/test_jquants_quality.py tests/test_jquants_evaluation.py tests/test_jquants_synthetic.py tests/test_jquants_market_data.py -q
+python -m pytest tests/test_jquants_*.py -q
 ```
 
 追加の依存はありません（標準ライブラリのみ）。ネットワークアクセスも
