@@ -226,11 +226,25 @@ def dedupe_records(
                 if has_key:
                     previous = json.loads(seen[key])
                     current = dict(record)
-                    missing = object()
                     conflicting_fields = sorted(
                         name
                         for name in set(previous) | set(current)
-                        if previous.get(name, missing) != current.get(name, missing)
+                        if (
+                            name not in previous
+                            or name not in current
+                            or json.dumps(
+                                previous[name],
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                default=str,
+                            )
+                            != json.dumps(
+                                current[name],
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                default=str,
+                            )
+                        )
                     )
                     raise ConflictingDuplicateRecordError(
                         key_fields, conflicting_fields
