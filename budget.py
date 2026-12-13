@@ -62,10 +62,12 @@ def affordable_units(budget, close):
 
 def within_budget(budget, close):
     """1単元が予算以下なら True、超えるなら False。計算不能なら None。"""
-    units = affordable_units(budget, close)
-    if units is None:
+    cost = unit_cost_jp(close)
+    amount = _as_finite_float(budget)
+    if cost is None or amount is None or amount < 0:
         return None
-    return units >= 1
+    # 単元数の表示上限とは独立して、1単元を買えるかだけを判定する。
+    return amount >= cost
 
 
 def with_budget_columns(rows, budget):
@@ -81,10 +83,11 @@ def with_budget_columns(rows, budget):
         units = affordable_units(budget, close)
         new_row[COLUMN_UNIT_COST] = unit_cost_jp(close)
         new_row[COLUMN_UNITS] = units
-        if units is None:
+        within = within_budget(budget, close)
+        if within is None:
             new_row[COLUMN_WITHIN] = None
         else:
-            new_row[COLUMN_WITHIN] = "○" if units >= 1 else "―"
+            new_row[COLUMN_WITHIN] = "○" if within else "―"
         enriched.append(new_row)
     return enriched
 
@@ -108,5 +111,5 @@ def top_affordable(rows, budget, limit=WATCHLIST_LIMIT):
     if isinstance(limit, bool) or not isinstance(limit, Integral) or limit < 0:
         return []
     enriched = with_budget_columns(rows, budget)
-    affordable = [row for row in enriched if row.get(COLUMN_UNITS) not in (None, 0)]
+    affordable = [row for row in enriched if row.get(COLUMN_WITHIN) == "○"]
     return affordable[:limit]
