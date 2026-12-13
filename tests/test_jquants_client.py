@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jquants_lab.client import (
+    ConflictingDuplicateRecordError,
     JQuantsApiError,
     JQuantsClient,
     JQuantsConfig,
@@ -489,16 +490,63 @@ def test_request_log_contains_no_key_or_raw_records():
     assert "Close" not in log_text
 
 
-def test_dedupe_records_first_wins():
+def test_dedupe_removes_only_identical_payloads_even_when_key_order_differs():
     rows = [
-        {"Date": "2024-01-09", "Code": "7203", "Close": 100.0},
-        {"Date": "2024-01-09", "Code": "7203", "Close": 101.0},
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100.0, "ExRT": None},
+        {"ExRT": None, "Close": 100.0, "Code": "7203", "Date": "2024-01-09"},
         {"Date": "2024-01-09", "Code": "6758", "Close": 200.0},
     ]
     unique, duplicates = dedupe_records(rows, ("Date", "Code"))
     assert duplicates == 1
     assert len(unique) == 2
     assert unique[0]["Close"] == 100.0
+
+
+@pytest.mark.parametrize(
+    ("field", "first", "second"),
+    [
+        ("Close", 100.0, 101.0),
+        ("AdjFactor", 1.0, 0.5),
+        ("ExRT", "1", "2"),
+        ("Vo", 1000, 2000),
+    ],
+)
+def test_dedupe_rejects_same_key_with_conflicting_market_values(field, first, second):
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", field: first},
+        {"Date": "2024-01-09", "Code": "7203", field: second},
+    ]
+    with pytest.raises(ConflictingDuplicateRecordError) as exc_info:
+        dedupe_records(rows, ("Date", "Code"))
+    assert exc_info.value.key_fields == ("Date", "Code")
+    assert exc_info.value.conflicting_fields == (field,)
+    assert field in str(exc_info.value)
+    assert "7203" not in str(exc_info.value)
+    assert str(first) not in str(exc_info.value)
+    assert str(second) not in str(exc_info.value)
+
+
+def test_dedupe_treats_numeric_json_type_changes_as_conflicts():
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100},
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100.0},
+    ]
+    with pytest.raises(ConflictingDuplicateRecordError) as exc_info:
+        dedupe_records(rows, ("Date", "Code"))
+    assert exc_info.value.conflicting_fields == ("Close",)
+
+
+def test_fetch_all_pages_fails_closed_on_conflicting_duplicate_across_pages():
+    first = {"Date": "2024-01-09", "Code": "7203", "AdjFactor": 1.0, "ExRT": None}
+    conflicting = dict(first, AdjFactor=0.5, ExRT="1")
+    transport = FakeTransport(
+        [page([first], pagination_key="next"), page([conflicting])]
+    )
+    client = make_client(transport)
+    with pytest.raises(ConflictingDuplicateRecordError) as exc_info:
+        client.fetch_all_pages("/synthetic", data_key="data")
+    assert exc_info.value.conflicting_fields == ("AdjFactor", "ExRT")
+    assert len(transport.calls) == 2
 
 
 # --- boundary hardening (2026-12-13 isolated review) -------------------
@@ -575,9 +623,10 @@ def test_daily_bars_supports_code_and_bounded_date_range():
     raw = {
         "Date": "2024-01-09", "Code": "7203",
         "O": 100.0, "H": 105.0, "L": 99.0, "C": 103.0,
-        "Vo": 1000, "AdjO": 100.0, "AdjH": 105.0,
+        "Vo": 1000, "Va": 123456.0, "AdjO": 100.0, "AdjH": 105.0,
         "AdjL": 99.0, "AdjC": 103.0, "AdjVo": 1000,
         "AdjFactor": 1.0,
+        "ExRT": "3",
     }
     transport = FakeTransport([page([raw])])
     result = make_client(transport).get_daily_bars(
@@ -585,6 +634,8 @@ def test_daily_bars_supports_code_and_bounded_date_range():
     )
     assert len(result.records) == 1
     assert result.records[0]["AdjustmentClose"] == 103.0
+    assert result.records[0]["ExRightsType"] == "3"
+    assert result.records[0]["TurnoverValue"] == 123456.0
     assert transport.calls[0]["params"] == {
         "code": "7203", "from": "2024-01-01", "to": "2024-01-31"
     }

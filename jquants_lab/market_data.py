@@ -19,6 +19,94 @@ ADJUSTED_FIELDS = (
     "AdjustmentClose",
 )
 ADJUSTMENT_SCOPE = "splits_reverse_splits_rights_issues_excludes_cash_dividends"
+EX_RIGHTS_TYPES = {"1", "2", "3"}
+
+
+def _field_with_alias(
+    record: Mapping[str, Any],
+    canonical_name: str,
+    source_name: str,
+    index: int,
+) -> Any:
+    """Canonical/source aliases must agree when both are present."""
+    if canonical_name in record and source_name in record:
+        if record[canonical_name] != record[source_name]:
+            raise ValueError(
+                f"record[{index}] has conflicting {canonical_name}/{source_name}"
+            )
+        return record[canonical_name]
+    if canonical_name in record:
+        return record[canonical_name]
+    return record.get(source_name)
+
+
+def extract_adjustment_events(
+    records: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Extract corporate-action factors before no-trade rows are discarded.
+
+    Call this on original API records before normalize_daily_bars(). A
+    no-trade row can still carry an ex-rights factor needed for point-in-time
+    reconstruction, even though the normalizer omits its OHLCV row.
+
+    Duplicate/conflict checks cover this input batch only. Cross-request and
+    cross-retrieval revisions require an append-only persistence layer with
+    retrieval/snapshot identity; this function does not provide that layer.
+    """
+    if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
+        raise ValueError("records must be a sequence of mappings")
+
+    events: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, Mapping):
+            raise ValueError(f"record[{index}] must be a mapping")
+        raw_day = record.get("Date")
+        if not isinstance(raw_day, str):
+            raise ValueError(f"record[{index}].Date must be an ISO date")
+        try:
+            day = date.fromisoformat(raw_day)
+        except ValueError as exc:
+            raise ValueError(f"record[{index}].Date must be a valid ISO date") from exc
+        if day.isoformat() != raw_day:
+            raise ValueError(f"record[{index}].Date must use YYYY-MM-DD")
+        code = record.get("Code")
+        if not isinstance(code, str) or not code or code != code.strip():
+            raise ValueError(f"record[{index}].Code must be a non-empty string")
+        key = (day.isoformat(), code)
+        if key in seen:
+            raise ValueError(f"duplicate daily bar: {key}")
+        seen.add(key)
+
+        ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
+        if ex_rights_type is not None and (
+            not isinstance(ex_rights_type, str)
+            or ex_rights_type not in EX_RIGHTS_TYPES
+        ):
+            raise ValueError(f"record[{index}] has invalid ExRightsType")
+
+        factor_raw = _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index)
+        if factor_raw is None:
+            if ex_rights_type is not None:
+                raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
+            raise ValueError(f"record[{index}] is missing AdjustmentFactor")
+        factor = _number(factor_raw, "AdjustmentFactor")
+        if factor <= 0:
+            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        if factor != 1.0 and ex_rights_type is None:
+            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
+        if ex_rights_type is not None:
+            events.append({
+                "Date": day.isoformat(),
+                "Code": code,
+                "AdjustmentFactor": factor,
+                "ExRightsType": ex_rights_type,
+            })
+
+    events.sort(key=lambda row: (row["Code"], row["Date"]))
+    return events
+
+
 
 
 def _number(value: Any, field: str, *, allow_none: bool = False) -> float | None:
@@ -82,12 +170,33 @@ def normalize_daily_bars(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
+        # Validate event metadata before dropping a no-trade OHLCV row.
+        # A no-trade row may still carry a corporate-action event, and a
+        # missing/invalid factor must not be silently treated as "no event".
+        adjustment_factor = _number(
+            _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index),
+            "AdjustmentFactor",
+        )
+        if adjustment_factor <= 0:
+            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
+        if ex_rights_type is not None and (
+            not isinstance(ex_rights_type, str)
+            or ex_rights_type not in EX_RIGHTS_TYPES
+        ):
+            raise ValueError(f"record[{index}] has invalid ExRightsType")
+        if adjustment_factor != 1.0 and ex_rights_type is None:
+            raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
+
         raw_ohlc = [record.get(name) for name in RAW_FIELDS]
         source_volume = record.get("Volume")
+        turnover_value = _field_with_alias(record, "TurnoverValue", "Va", index)
         raw_volume = record.get(volume_field)
         # The API contract says a no-trade row has all raw OHLC/Vo and
         # corresponding adjusted fields NULL. Do not hide inconsistent rows.
         if all(value is None for value in raw_ohlc) and source_volume is None:
+            if turnover_value is not None:
+                raise ValueError(f"record[{index}] has TurnoverValue on a no-trade row")
             if any(record.get(name) is not None for name in ADJUSTED_FIELDS) or record.get("AdjustmentVolume") is not None:
                 raise ValueError(f"record[{index}] has adjusted values on a no-trade row")
             continue
@@ -112,12 +221,6 @@ def normalize_daily_bars(
         if volume is not None and volume < 0:
             raise ValueError(f"record[{index}] has negative volume")
 
-        adjustment_factor = _number(
-            record.get("AdjustmentFactor"), "AdjustmentFactor"
-        )
-        if adjustment_factor <= 0:
-            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
-
         normalized.append({
             "Date": day.isoformat(),
             "Code": code,
@@ -127,6 +230,7 @@ def normalize_daily_bars(
             "Close": close,
             "Volume": volume,
             "AdjustmentFactor": adjustment_factor,
+            "ExRightsType": ex_rights_type,
             "Provider": "J-Quants",
             "PriceBasis": price_basis,
             "AdjustmentScope": (

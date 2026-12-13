@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jquants_lab.market_data import (
     ADJUSTMENT_SCOPE,
+    extract_adjustment_events,
     normalize_daily_bars,
 )
 from jquants_lab.synthetic import make_daily_bars
@@ -52,8 +53,23 @@ def test_no_trade_all_null_row_is_skipped_but_partial_null_is_rejected():
     no_trade = {
         "Date": "2024-01-10", "Code": "7203",
         "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 1.0,
     }
     assert normalize_daily_bars([no_trade]) == []
+    with pytest.raises(ValueError, match="TurnoverValue on a no-trade row"):
+        normalize_daily_bars([dict(no_trade, TurnoverValue=0.0)])
+    with pytest.raises(ValueError, match="TurnoverValue on a no-trade row"):
+        normalize_daily_bars([dict(no_trade, Va=0.0)])
+    missing_factor = dict(no_trade)
+    missing_factor.pop("AdjustmentFactor")
+    with pytest.raises(ValueError, match="AdjustmentFactor"):
+        normalize_daily_bars([missing_factor])
+    unknown_event = dict(no_trade, ExRT="4")
+    with pytest.raises(ValueError, match="invalid ExRightsType"):
+        normalize_daily_bars([unknown_event])
+    ambiguous_event = dict(no_trade, AdjustmentFactor=0.5)
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        normalize_daily_bars([ambiguous_event])
     partial = dict(record, Close=None)
     with pytest.raises(ValueError, match="incomplete raw OHLC/Volume"):
         normalize_daily_bars([partial])
@@ -114,9 +130,106 @@ def test_no_trade_row_with_adjusted_values_is_rejected():
     no_trade = {
         "Date": "2024-01-10", "Code": "7203",
         "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 1.0,
         "AdjustmentOpen": 10.0, "AdjustmentHigh": 11.0,
         "AdjustmentLow": 9.0, "AdjustmentClose": 10.0,
         "AdjustmentVolume": None,
     }
     with pytest.raises(ValueError, match="adjusted values on a no-trade row"):
         normalize_daily_bars([no_trade], price_basis="split_rights_adjusted")
+
+def test_normalizer_preserves_ex_rights_type_and_requires_it_for_non_unit_factor():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.5
+    record["ExRT"] = "1"
+    row = normalize_daily_bars([record])[0]
+    assert row["AdjustmentFactor"] == 0.5
+    assert row["ExRightsType"] == "1"
+
+    missing_type = dict(record)
+    missing_type.pop("ExRT")
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        normalize_daily_bars([missing_type])
+
+
+def test_extract_adjustment_events_preserves_no_trade_event_rows():
+    ordinary = make_daily_bars(codes=("7203",), days=1)[0]
+    no_trade_event = {
+        "Date": "2024-01-10", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 0.5, "ExRT": "3",
+    }
+    rows = [ordinary, no_trade_event]
+    events = extract_adjustment_events(rows)
+    assert events == [{
+        "Date": "2024-01-10", "Code": "7203",
+        "AdjustmentFactor": 0.5, "ExRightsType": "3",
+    }]
+    # Normal bar output still excludes the no-trade OHLCV row; callers must
+    # persist the separate event stream before discarding original records.
+    assert len(normalize_daily_bars(rows)) == 1
+
+
+def test_extract_adjustment_events_ignores_no_action_rows():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    assert extract_adjustment_events([record]) == []
+
+
+def test_extract_adjustment_events_rejects_missing_factor_even_without_event_type():
+    no_trade = {
+        "Date": "2024-01-10", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+    }
+    with pytest.raises(ValueError, match="missing AdjustmentFactor"):
+        extract_adjustment_events([no_trade])
+
+
+@pytest.mark.parametrize("bad_type", ["0", "4", 1, True, "split"])
+def test_extract_adjustment_events_rejects_unknown_ex_rights_type(bad_type):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["ExRT"] = bad_type
+    with pytest.raises(ValueError, match="invalid ExRightsType"):
+        extract_adjustment_events([record])
+
+
+def test_raw_and_canonical_event_aliases_must_agree():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjFactor"] = 0.5
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor/AdjFactor"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor/AdjFactor"):
+        normalize_daily_bars([record])
+
+    factor_conflict = make_daily_bars(codes=("7203",), days=1)[0]
+    factor_conflict["AdjustmentFactor"] = 0.5
+    factor_conflict["AdjFactor"] = 0.5
+    factor_conflict["ExRightsType"] = "1"
+    factor_conflict["ExRT"] = "2"
+    with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
+        extract_adjustment_events([factor_conflict])
+    with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
+        normalize_daily_bars([factor_conflict])
+
+
+def test_matching_raw_and_canonical_event_aliases_are_accepted():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjFactor"] = record["AdjustmentFactor"]
+    record["ExRT"] = record.get("ExRightsType")
+    assert extract_adjustment_events([record]) == []
+    assert normalize_daily_bars([record])[0]["AdjustmentFactor"] == 1.0
+
+
+def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    missing_type = dict(record, AdjustmentFactor=0.5)
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        extract_adjustment_events([missing_type])
+
+    missing_factor = dict(record, ExRT="1")
+    missing_factor.pop("AdjustmentFactor")
+    with pytest.raises(ValueError, match="without AdjustmentFactor"):
+        extract_adjustment_events([missing_factor])
+
+    with pytest.raises(ValueError, match="duplicate daily bar"):
+        extract_adjustment_events([record, dict(record)])
+
