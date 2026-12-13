@@ -11,7 +11,8 @@ import されません。既存アプリの動作には影響しません。
 
 - 準備のみ。実API接続・実データ取得は行っていません。
 - テストはすべて合成データ（`synthetic.py`）とフェイク transport で実行します。
-- マージ・本番反映には別途承認が必要です（このパッケージは Draft PR まで）。
+- このパッケージはmainに取り込まれているが、本番アプリへの統合・実API接続・
+  実データ取得・保存は別途承認が必要であり、現時点では行っていない。
 
 背景・利用条件の確認記録は Notion「情報源の新規開拓再開と調査方針の更新
 （2026-11-20）」ページの 2026-11-26 各節（J-Quants の ML 利用許可、
@@ -78,7 +79,7 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
 リポジトリ直下で:
 
 ```bash
-python -m pytest tests/test_jquants_client.py tests/test_jquants_quality.py tests/test_jquants_evaluation.py -q
+python -m pytest tests/test_jquants_client.py tests/test_jquants_quality.py tests/test_jquants_evaluation.py tests/test_jquants_synthetic.py -q
 ```
 
 追加の依存はありません（標準ライブラリのみ）。ネットワークアクセスも
