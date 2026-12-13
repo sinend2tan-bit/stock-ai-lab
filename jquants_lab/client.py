@@ -337,6 +337,25 @@ class JQuantsClient:
                 return seconds if math.isfinite(seconds) and seconds >= 0 else None
         return None
 
+    def _monotonic_now(self) -> float:
+        """Read the pacing clock; refuse requests if it is not trustworthy."""
+        try:
+            value = self._clock()
+        except Exception:
+            raise RateLimitError(
+                "monotonic clock failed; refusing request to preserve Free pacing"
+            ) from None
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise RateLimitError(
+                "monotonic clock returned a non-finite or invalid value; "
+                "refusing request to preserve Free pacing"
+            )
+        return float(value)
+
     def _get(self, path: str, params: Mapping[str, Any]) -> TransportResponse:
         url = self._config.base_url + path
         retries = 0
@@ -344,14 +363,14 @@ class JQuantsClient:
             # The account-wide Free limit is 5 requests/minute. Serialize this
             # client's requests, including pagination and 429 cooldowns.
             with self._request_pace_lock:
-                now = self._clock()
+                now = self._monotonic_now()
                 if self._last_request_started_at is not None:
                     wait_for_pacing = MINIMUM_REQUEST_INTERVAL_SECONDS - (
                         now - self._last_request_started_at
                     )
                     if wait_for_pacing > 0:
                         self._sleeper(wait_for_pacing)
-                self._last_request_started_at = self._clock()
+                self._last_request_started_at = self._monotonic_now()
                 response = self._transport("GET", url, self._headers(), params)
                 if response.status_code == 200:
                     return response
