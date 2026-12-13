@@ -1,0 +1,130 @@
+"""J-Quants日足レコードを個人研究用のcanonical rowsへ変換する純粋関数。
+
+ネットワーク・環境変数・APIキー・ファイルI/Oは使用しない。
+raw と split/rights-adjusted を明示的に選択し、暗黙fallbackを行わない。
+J-Quantsの調整済み系列は現金配当調整を含まないため、Yahoo auto_adjustと
+同一の価格系列とは扱わない。
+"""
+from __future__ import annotations
+
+import math
+from datetime import date
+from typing import Any, Mapping, Sequence
+
+RAW_FIELDS = ("Open", "High", "Low", "Close")
+ADJUSTED_FIELDS = (
+    "AdjustmentOpen",
+    "AdjustmentHigh",
+    "AdjustmentLow",
+    "AdjustmentClose",
+)
+ADJUSTMENT_SCOPE = "splits_reverse_splits_rights_issues_excludes_cash_dividends"
+
+
+def _number(value: Any, field: str, *, allow_none: bool = False) -> float | None:
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"{field} must be a finite number")
+    return result
+
+
+def normalize_daily_bars(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    price_basis: str = "raw",
+) -> list[dict[str, Any]]:
+    """J-Quants canonical fieldsを昇順の標準OHLCV行へ変換する。
+
+    price_basis:
+      - "raw": 未調整O/H/L/C/Vo
+      - "split_rights_adjusted": 分割・併合・ライツイシュー調整済み系列
+        （現金配当調整を含まない）。調整価格が欠ける場合にrawへfallbackしない。
+
+    取引なしを示す全OHLC+Volume NULL行だけを除外する。部分欠損、重複、
+    不正な日付・価格・OHLC関係は停止する。Volume NULLは未知として保持する。
+    """
+    if price_basis not in ("raw", "split_rights_adjusted"):
+        raise ValueError("price_basis must be 'raw' or 'split_rights_adjusted'")
+    if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
+        raise ValueError("records must be a sequence of mappings")
+
+    price_fields = RAW_FIELDS if price_basis == "raw" else ADJUSTED_FIELDS
+    volume_field = "Volume" if price_basis == "raw" else "AdjustmentVolume"
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for index, record in enumerate(records):
+        if not isinstance(record, Mapping):
+            raise ValueError(f"record[{index}] must be a mapping")
+        raw_day = record.get("Date")
+        if not isinstance(raw_day, str):
+            raise ValueError(f"record[{index}].Date must be an ISO date")
+        try:
+            day = date.fromisoformat(raw_day)
+        except ValueError as exc:
+            raise ValueError(f"record[{index}].Date must be a valid ISO date") from exc
+        if day.isoformat() != raw_day:
+            raise ValueError(f"record[{index}].Date must use YYYY-MM-DD")
+        code = record.get("Code")
+        if not isinstance(code, str) or not code or code != code.strip():
+            raise ValueError(f"record[{index}].Code must be a non-empty string")
+
+        key = (day.isoformat(), code)
+        if key in seen:
+            raise ValueError(f"duplicate daily bar: {key}")
+        seen.add(key)
+
+        raw_ohlc = [record.get(name) for name in RAW_FIELDS]
+        source_volume = record.get("Volume")
+        raw_volume = record.get(volume_field)
+        # The API contract says a no-trade row has all raw OHLC/Vo and
+        # corresponding adjusted fields NULL. Do not hide inconsistent rows.
+        if all(value is None for value in raw_ohlc) and source_volume is None:
+            if any(record.get(name) is not None for name in ADJUSTED_FIELDS) or record.get("AdjustmentVolume") is not None:
+                raise ValueError(f"record[{index}] has adjusted values on a no-trade row")
+            continue
+        if any(value is None for value in raw_ohlc) or source_volume is None:
+            raise ValueError(f"record[{index}] has incomplete raw OHLC/Volume")
+
+        raw_prices = [record.get(name) for name in price_fields]
+        if any(value is None for value in raw_prices):
+            raise ValueError(f"record[{index}] has missing {price_basis} OHLC")
+        if raw_volume is None:
+            raise ValueError(f"record[{index}] has missing {price_basis} Volume")
+
+        open_, high, low, close = [
+            _number(value, field) for value, field in zip(raw_prices, price_fields)
+        ]
+        if any(value is None or value <= 0 for value in (open_, high, low, close)):
+            raise ValueError(f"record[{index}] has non-positive OHLC")
+        if high < low or not (low <= open_ <= high) or not (low <= close <= high):
+            raise ValueError(f"record[{index}] has inconsistent OHLC")
+
+        volume = _number(raw_volume, volume_field, allow_none=True)
+        if volume is not None and volume < 0:
+            raise ValueError(f"record[{index}] has negative volume")
+
+        normalized.append({
+            "Date": day.isoformat(),
+            "Code": code,
+            "Open": open_,
+            "High": high,
+            "Low": low,
+            "Close": close,
+            "Volume": volume,
+            "Provider": "J-Quants",
+            "PriceBasis": price_basis,
+            "AdjustmentScope": (
+                ADJUSTMENT_SCOPE if price_basis == "split_rights_adjusted" else "none"
+            ),
+        })
+
+    normalized.sort(key=lambda row: (row["Code"], row["Date"]))
+    return normalized

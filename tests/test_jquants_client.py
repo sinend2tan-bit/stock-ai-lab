@@ -517,3 +517,73 @@ def test_config_rejects_non_string_api_key():
     for bad in (123, True, b"key", ["k"]):
         with pytest.raises(TypeError):
             JQuantsConfig(api_key=bad)
+
+
+# --- per-code historical range (official V2 query shape) -----------------
+
+def test_daily_bars_supports_code_and_bounded_date_range():
+    raw = {
+        "Date": "2024-01-09", "Code": "7203",
+        "O": 100.0, "H": 105.0, "L": 99.0, "C": 103.0,
+        "Vo": 1000, "AdjO": 100.0, "AdjH": 105.0,
+        "AdjL": 99.0, "AdjC": 103.0, "AdjVo": 1000,
+        "AdjFactor": 1.0,
+    }
+    transport = FakeTransport([page([raw])])
+    result = make_client(transport).get_daily_bars(
+        code="7203", from_date="20240101", to_date="2024-01-31"
+    )
+    assert len(result.records) == 1
+    assert result.records[0]["AdjustmentClose"] == 103.0
+    assert transport.calls[0]["params"] == {
+        "code": "7203", "from": "2024-01-01", "to": "2024-01-31"
+    }
+
+
+def test_daily_bars_code_range_preserves_pagination_params():
+    raw = {"Date": "2024-01-09", "Code": "7203", "O": 1, "H": 2, "L": 1, "C": 2}
+    transport = FakeTransport([
+        page([raw], pagination_key="next"),
+        page([dict(raw, Date="2024-01-10")]),
+    ])
+    result = make_client(transport).get_daily_bars(
+        code="7203", from_date="2024-01-01", to_date="2024-01-31"
+    )
+    assert len(result.records) == 2
+    assert transport.calls[1]["params"] == {
+        "code": "7203", "from": "2024-01-01", "to": "2024-01-31",
+        "pagination_key": "next"
+    }
+
+
+def test_daily_bars_supports_code_for_full_available_history():
+    transport = FakeTransport([page([])])
+    make_client(transport).get_daily_bars(code="130A")
+    assert transport.calls[0]["params"] == {"code": "130A"}
+
+
+def test_daily_bars_rejects_invalid_query_combinations_before_transport():
+    transport = FakeTransport([])
+    client = make_client(transport)
+    invalid_calls = (
+        {},
+        {"code": "7203", "date": "2024-01-01", "from_date": "2024-01-01", "to_date": "2024-01-02"},
+        {"date": "2024-01-01", "from_date": "2024-01-01"},
+        {"code": "7203", "from_date": "2024-01-01"},
+        {"code": "7203", "from_date": "2024-02-01", "to_date": "2024-01-01"},
+        {"code": " 7203", "from_date": "2024-01-01", "to_date": "2024-01-02"},
+        {"date": "2024-02-30"},
+        {"code": "7203", "from_date": "20240101", "to_date": "2024-01-02 "},
+    )
+    for kwargs in invalid_calls:
+        with pytest.raises(ValueError):
+            client.get_daily_bars(**kwargs)
+    assert transport.calls == []
+
+
+def test_daily_bars_code_and_single_date_query_is_supported():
+    transport = FakeTransport([page([])])
+    make_client(transport).get_daily_bars(code="7203", date="20240109")
+    assert transport.calls[0]["params"] == {
+        "code": "7203", "date": "2024-01-09"
+    }
