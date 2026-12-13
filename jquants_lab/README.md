@@ -61,6 +61,9 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
   同一Date/Codeキーでpayloadが完全一致する場合だけ重複除去し、価格・出来高・
   AdjFactor・ExRT等が異なる競合行は `ConflictingDuplicateRecordError` で停止する。
   最初の行を黙って採用することはしない。
+  raw名（AdjFactor/ExRT）とcanonical名（AdjustmentFactor/ExRightsType）が
+  同時に存在する場合も値の一致を検証し、矛盾は停止する。重複・競合検査は
+  1回の取得バッチ内のみであり、別取得回のrevision比較は保存層の責務である。
 - Point-in-time用イベントを扱う場合は、正規化でno-trade行を落とす前に
   `extract_adjustment_events(original_records)` を呼び、no-trade行に含まれる
   ExRT/AdjustmentFactorも抽出する。これは純粋な抽出関数であり、保存・revision管理・
