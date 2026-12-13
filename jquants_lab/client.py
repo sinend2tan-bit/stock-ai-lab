@@ -345,16 +345,22 @@ class JQuantsClient:
             raise RateLimitError(
                 "monotonic clock failed; refusing request to preserve Free pacing"
             ) from None
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-        ):
+        try:
+            valid = (
+                not isinstance(value, bool)
+                and isinstance(value, (int, float))
+                and math.isfinite(value)
+            )
+            normalized = float(value) if valid else None
+        except (OverflowError, TypeError, ValueError):
+            valid = False
+            normalized = None
+        if not valid or normalized is None:
             raise RateLimitError(
                 "monotonic clock returned a non-finite or invalid value; "
                 "refusing request to preserve Free pacing"
             )
-        return float(value)
+        return normalized
 
     def _get(self, path: str, params: Mapping[str, Any]) -> TransportResponse:
         url = self._config.base_url + path
