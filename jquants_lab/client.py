@@ -26,6 +26,7 @@ import json
 import math
 import os
 import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +39,8 @@ DEFAULT_BASE_URL = "https://api.jquants.com"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # Free プランは 5 リクエスト/分。429 のときは最低 1 分待つのが公式案内。
 DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
+# 12.1s spacing keeps at most five request starts in any rolling 60s window.
+MINIMUM_REQUEST_INTERVAL_SECONDS = 12.1
 MINIMUM_429_WAIT_SECONDS = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_PAGES = 10000
@@ -284,6 +287,7 @@ class JQuantsClient:
         config: JQuantsConfig,
         transport: Optional[Transport] = None,
         sleeper: Optional[Callable[[float], None]] = None,
+        clock: Optional[Callable[[], float]] = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         rate_limit_wait_seconds: float = DEFAULT_RATE_LIMIT_WAIT_SECONDS,
         max_pages: int = DEFAULT_MAX_PAGES,
@@ -309,6 +313,11 @@ class JQuantsClient:
         self._config = config
         self._transport = transport if transport is not None else urllib_transport
         self._sleeper = sleeper if sleeper is not None else time.sleep
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
+        self._clock = clock if clock is not None else time.monotonic
+        self._last_request_started_at: Optional[float] = None
+        self._request_pace_lock = threading.Lock()
         self._max_retries = max_retries
         self._rate_limit_wait_seconds = rate_limit_wait_seconds
         self._max_pages = max_pages
@@ -329,10 +338,21 @@ class JQuantsClient:
         return None
 
     def _get(self, path: str, params: Mapping[str, Any]) -> TransportResponse:
-        url = self._config.base_url + path
-        retries = 0
-        while True:
-            response = self._transport("GET", url, self._headers(), params)
+        # The account-wide Free limit is 5 requests/minute. Serialize this
+        # client's requests (including pagination and 429 cooldowns).
+        with self._request_pace_lock:
+            url = self._config.base_url + path
+            retries = 0
+            while True:
+                now = self._clock()
+                if self._last_request_started_at is not None:
+                    wait_for_pacing = MINIMUM_REQUEST_INTERVAL_SECONDS - (
+                        now - self._last_request_started_at
+                    )
+                    if wait_for_pacing > 0:
+                        self._sleeper(wait_for_pacing)
+                self._last_request_started_at = self._clock()
+                response = self._transport("GET", url, self._headers(), params)
             if response.status_code == 200:
                 return response
             if response.status_code == 429:
@@ -356,6 +376,10 @@ class JQuantsClient:
                         f"{MAX_429_WAIT_SECONDS} seconds: path={path}"
                     )
                 self._sleeper(wait)
+                # The 60s+ cooldown already satisfies the 12.1s pacing rule.
+                # Keep the lock held so another thread cannot use this client
+                # during the cooldown and invalidate that guarantee.
+                self._last_request_started_at = None
                 retries += 1
                 continue
             raise JQuantsApiError(response.status_code, path)
