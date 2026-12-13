@@ -568,6 +568,13 @@ class JQuantsClient:
             ) from exc
         return parsed.isoformat()
 
+    @staticmethod
+    def _validate_code(code: str) -> str:
+        """銘柄コードを通信前に検証する（前後空白・空・非文字列を拒否）。"""
+        if not isinstance(code, str) or not code or code != code.strip():
+            raise ValueError("code must be a non-empty string without surrounding spaces")
+        return code
+
     def get_daily_bars(
         self,
         date: Optional[str] = None,
@@ -586,8 +593,7 @@ class JQuantsClient:
         調整済み/未調整系列は同じレコード内で区別して保持する。
         """
         if code is not None:
-            if not isinstance(code, str) or not code or code != code.strip():
-                raise ValueError("code must be a non-empty string without surrounding spaces")
+            self._validate_code(code)
         has_range = from_date is not None or to_date is not None
         if has_range and (from_date is None or to_date is None):
             raise ValueError("from_date and to_date must be supplied together")
@@ -631,10 +637,13 @@ class JQuantsClient:
 
 
     def get_listed_info(self, date: Optional[str] = None) -> FetchResult:
-        """銘柄一覧。過去日付を指定すれば当時の上場銘柄が得られる想定。"""
+        """銘柄一覧。過去日付を指定すれば当時の上場銘柄が得られる想定。
+
+        dateは通信前に検証・正規化する（不正日付はtransportを呼ばずに拒否）。
+        """
         params: dict[str, Any] = {}
         if date is not None:
-            params["date"] = date
+            params["date"] = self._normalize_api_date(date, "date")
         result = self.fetch_all_pages(
             "/v2/equities/master",
             params=params,
@@ -648,12 +657,16 @@ class JQuantsClient:
         code: Optional[str] = None,
         date: Optional[str] = None,
     ) -> FetchResult:
-        """財務サマリー。開示日 (DisclosedDate) 基準で扱うこと。"""
+        """財務サマリー。開示日 (DisclosedDate) 基準で扱うこと。
+
+        code/dateは通信前に検証し、dateは正規化する
+        （不正値はtransportを呼ばずに拒否）。
+        """
         params: dict[str, Any] = {}
         if code is not None:
-            params["code"] = code
+            params["code"] = self._validate_code(code)
         if date is not None:
-            params["date"] = date
+            params["date"] = self._normalize_api_date(date, "date")
         result = self.fetch_all_pages(
             "/v2/fins/summary",
             params=params,
