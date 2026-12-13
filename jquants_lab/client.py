@@ -76,6 +76,20 @@ class PaginationError(JQuantsError):
     """pagination_key の繰り返しやページ上限超過など、ページング異常。"""
 
 
+class ConflictingDuplicateRecordError(JQuantsError):
+    """同一キーで内容の異なるAPIレコードが返された。"""
+
+    def __init__(self, key_fields: Sequence[str], conflicting_fields: Sequence[str]):
+        self.key_fields = tuple(key_fields)
+        self.conflicting_fields = tuple(conflicting_fields)
+        keys = ", ".join(self.key_fields)
+        fields = ", ".join(self.conflicting_fields)
+        super().__init__(
+            f"conflicting duplicate record for key fields ({keys}); "
+            f"conflicting fields: {fields}"
+        )
+
+
 @dataclass(frozen=True)
 class TransportResponse:
     status_code: int
@@ -177,32 +191,58 @@ def dedupe_records(
     records: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
 ) -> tuple[list[dict[str, Any]], int]:
-    """key_fields で重複を除く。先勝ち。キーを作れない行は行全体で判定する。"""
-    seen: set[str] = set()
+    """同一payloadだけを重複除去し、同一キーの内容競合はfail-closedにする。"""
+    seen: dict[str, str] = {}
     unique: list[dict[str, Any]] = []
     duplicates = 0
     for record in records:
         key_values = [record.get(name) for name in key_fields]
-        if all(
+        has_key = all(
             value is not None
             and not (isinstance(value, str) and not value.strip())
             for value in key_values
-        ):
+        )
+        if has_key:
             # Type-tagged JSON key: ("a|b", "c") must not collide with
             # ("a", "b|c"), and 1 must not collide with "1".
             key = json.dumps(
                 [[type(value).__name__, value] for value in key_values],
                 sort_keys=True,
+                separators=(",", ":"),
                 default=str,
             )
         else:
-            # V2 uses empty strings for some missing fields. Treat those
-            # as an unavailable key and fall back to the whole record.
-            key = json.dumps(dict(record), sort_keys=True, default=str)
+            # V2 uses empty strings for some missing fields. Without a stable
+            # key, only a byte-equivalent logical record can be deduplicated.
+            key = json.dumps(
+                dict(record), sort_keys=True, separators=(",", ":"), default=str
+            )
+
+        payload = json.dumps(
+            dict(record), sort_keys=True, separators=(",", ":"), default=str
+        )
         if key in seen:
+            if seen[key] != payload:
+                if has_key:
+                    previous = json.loads(seen[key])
+                    current = dict(record)
+                    missing = object()
+                    conflicting_fields = sorted(
+                        name
+                        for name in set(previous) | set(current)
+                        if previous.get(name, missing) != current.get(name, missing)
+                    )
+                    raise ConflictingDuplicateRecordError(
+                        key_fields, conflicting_fields
+                    )
+                # A missing-key record uses its full payload as its key, so
+                # this branch is only reachable if serialization collides.
+                raise ConflictingDuplicateRecordError(
+                    ("<record>",), ("<payload>",)
+                )
             duplicates += 1
             continue
-        seen.add(key)
+        seen[key] = payload
         unique.append(dict(record))
     return unique, duplicates
 
