@@ -36,14 +36,23 @@ def _as_finite_float(value):
 
 
 def _as_finite_decimal(value):
-    """有限な数値を十進表記の Decimal にする。"""
-    number = _as_finite_float(value)
-    if number is None:
+    """有限な数値を、入力精度を失わずに Decimal にする。"""
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return Decimal(str(number))
-    except (InvalidOperation, ValueError):
+        if isinstance(value, Decimal):
+            number = value
+        elif isinstance(value, Integral):
+            number = Decimal(int(value))
+        else:
+            # floatはstr経由で人間向けの十進表現を保ち、
+            # str/int/NumPy等も入力文字列表現から正確に取り込む。
+            number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
         return None
+    if not number.is_finite():
+        return None
+    return number
 
 
 def _unit_cost_decimal(close):
