@@ -92,7 +92,9 @@ def within_budget(budget, close):
     """1単元が予算以下なら True、超えるなら False。計算不能なら None。"""
     cost = _unit_cost_decimal(close)
     amount = _as_finite_decimal(budget)
-    if cost is None or amount is None or amount < 0:
+    # 表示用の1単元金額がfloatで表現できない場合は、予算判定も
+    # 計算不能として扱い、表示列間で矛盾を作らない。
+    if cost is None or unit_cost_jp(close) is None or amount is None or amount < 0:
         return None
     return amount >= cost
 
