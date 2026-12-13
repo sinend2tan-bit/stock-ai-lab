@@ -43,9 +43,10 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
 
 - 認証: リクエストヘッダー `x-api-key`。
 - エンドポイント:
-  - `GET /v2/equities/bars/daily` — 日足。`date` 指定で当日の全銘柄分。
+  - `GET /v2/equities/bars/daily` — 日足。`date` 指定で当日の全銘柄分、`code` + `from`/`to` で銘柄別の期間分を取得できます。`code` 単独では当該銘柄の取得可能な全期間です。
   - `GET /v2/equities/master` — 銘柄一覧（過去日付指定で当時の上場銘柄）。
   - `GET /v2/fins/summary` — 財務サマリー。開示日基準で扱う。
+- `client.get_daily_bars(code="7203", from_date="2024-01-01", to_date="2024-12-31")` は銘柄ごとの期間取得を行い、ページングを継続します。期間境界は両方必須・ISO日付順を検証し、date指定との曖昧な組合せは拒否します。
 - レスポンスの配列は `data` キー、続きがある場合は `pagination_key`。本クライアントは
   各エンドポイントで `data` を明示指定し、キーの繰り返しを検出して停止する。
   ページサイズは固定・保証されず、ページ数にも上限を設ける。
@@ -62,8 +63,7 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
   429 のときは即時再試行せず、公式推奨に従い最低60秒（確実を期す場合は約120秒）待つ。
   公式仕様では `Retry-After` ヘッダーは付かないが、仮に短い値が返っても60秒未満へ短縮せず、
   60秒より長い値は尊重する。再試行は上限（既定3回）までで、超過後は `RateLimitError` で停止する。
-- 日足には生系列（Open/High/Low/Close）と調整済み系列
-  （AdjustmentOpen 等）があり、区別して保存・検証する前提。
+- 日足には生系列（Open/High/Low/Close）と調整済み系列（AdjustmentOpen 等）があり、区別して保存・検証する前提。J-Quantsの調整済み系列は分割・併合・ライツイシューを調整する一方、現金配当調整は含まない。後続のコーポレートアクションにより過去値が遡及改定されるため、point-in-time分析には生系列と当時までのAdjustmentFactor履歴を使う。
 
 ## モジュール構成
 
@@ -73,17 +73,24 @@ export JQUANTS_API_KEY="<自分のAPIキー>"
 | `quality.py` | データ品質検証。スキーマ（必須項目・NULL）、重複、日付の連続性・順序、OHLC 整合性、調整済み/生系列の有無。財務は開示日の欠落を point-in-time 観点で検査 |
 | `evaluation.py` | 時系列評価の準備。時系列順の学習/検証/最終テスト分割（暦日gapと、label_end_date_of指定時の境界跨ぎlabel purge）、point-in-time assert、前方リターン（翌営業日始値のみ。Open欠損は評価不能）、分類指標、固定モデル vs 候補モデルの比較インターフェース。評価の実行自体は別工程 |
 | `synthetic.py` | 合成データ生成器（実データではない）。テスト専用 |
+| `market_data.py` | API取得後のレコードをrawまたはsplit/rights-adjustedのどちらか明示してcanonical OHLCVへ変換する純粋関数。ネットワークなし、調整系列の暗黙fallbackなし |
 
 ## テストの実行方法
 
 リポジトリ直下で:
 
 ```bash
-python -m pytest tests/test_jquants_client.py tests/test_jquants_quality.py tests/test_jquants_evaluation.py tests/test_jquants_synthetic.py -q
+python -m pytest tests/test_jquants_client.py tests/test_jquants_quality.py tests/test_jquants_evaluation.py tests/test_jquants_synthetic.py tests/test_jquants_market_data.py -q
 ```
 
 追加の依存はありません（標準ライブラリのみ）。ネットワークアクセスも
 行いません。CI でも `tests/` 配下として既存テストと一緒に実行されます。
+
+## 日足取得の調整系列とYahoo置換上の注意
+
+- 銘柄別の日足履歴は `code` + `from`/`to` で取得できるため、Freeの5 requests/minでも1日ごとに全市場分を約500回呼び出す必要はありません。実際のAPI取得は別途承認後です。
+- J-Quantsの調整済み価格は株式分割・併合・ライツイシューを対象とし、現金配当調整を含みません。Yahoo `auto_adjust=True` と同じ系列ではないため、既存分析へ直接差し替えることは禁止し、raw / split_rights_adjustedを明示した比較・再検証を先に行います。
+- Freeは直近12週間の価格が取得できず、最新スキャン用途ではなく、遅延履歴による個人研究・バックテスト向けです。
 
 ## 安全上の決まり
 
