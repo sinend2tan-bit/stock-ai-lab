@@ -177,7 +177,6 @@ def test_daily_v2_abbreviated_fields_are_normalized():
         "AdjC": 103.0,
         "AdjVo": 1000,
         "AdjFactor": 1.0,
-        "ExRT": "3",
     }
     client = make_client(FakeTransport([page([raw])]))
     record = client.get_daily_bars("2024-01-09").records[0]
@@ -579,6 +578,7 @@ def test_daily_bars_supports_code_and_bounded_date_range():
         "Vo": 1000, "AdjO": 100.0, "AdjH": 105.0,
         "AdjL": 99.0, "AdjC": 103.0, "AdjVo": 1000,
         "AdjFactor": 1.0,
+        "ExRT": "3",
     }
     transport = FakeTransport([page([raw])])
     result = make_client(transport).get_daily_bars(
