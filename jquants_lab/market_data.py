@@ -82,15 +82,22 @@ def normalize_daily_bars(
         seen.add(key)
 
         raw_ohlc = [record.get(name) for name in RAW_FIELDS]
+        source_volume = record.get("Volume")
         raw_volume = record.get(volume_field)
-        # No-trade is identified from the provider's unadjusted source fields,
-        # regardless of which price basis the caller selected.
-        if all(value is None for value in raw_ohlc) and record.get("Volume") is None:
+        # The API contract says a no-trade row has all raw OHLC/Vo and
+        # corresponding adjusted fields NULL. Do not hide inconsistent rows.
+        if all(value is None for value in raw_ohlc) and source_volume is None:
+            if any(record.get(name) is not None for name in ADJUSTED_FIELDS) or record.get("AdjustmentVolume") is not None:
+                raise ValueError(f"record[{index}] has adjusted values on a no-trade row")
             continue
+        if any(value is None for value in raw_ohlc) or source_volume is None:
+            raise ValueError(f"record[{index}] has incomplete raw OHLC/Volume")
 
         raw_prices = [record.get(name) for name in price_fields]
         if any(value is None for value in raw_prices):
             raise ValueError(f"record[{index}] has missing {price_basis} OHLC")
+        if raw_volume is None:
+            raise ValueError(f"record[{index}] has missing {price_basis} Volume")
 
         open_, high, low, close = [
             _number(value, field) for value, field in zip(raw_prices, price_fields)
