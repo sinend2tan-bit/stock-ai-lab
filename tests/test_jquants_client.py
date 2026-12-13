@@ -211,6 +211,58 @@ def test_financial_v2_abbreviated_fields_are_normalized():
     assert record["TypeOfDocument"] == "決算短信"
 
 
+@pytest.mark.parametrize(
+    "bad_date", ["2024-02-30", "2024-W01-1", "2024/01/09", " 2024-01-09", ""]
+)
+def test_listed_info_rejects_invalid_date_before_transport(bad_date):
+    transport = FakeTransport([])
+    client = make_client(transport)
+
+    with pytest.raises(ValueError):
+        client.get_listed_info(date=bad_date)
+
+    assert transport.calls == []
+
+
+def test_listed_info_normalizes_compact_date_before_transport():
+    transport = FakeTransport([page([])])
+    client = make_client(transport)
+
+    client.get_listed_info(date="20240109")
+
+    assert transport.calls[0]["params"] == {"date": "2024-01-09"}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"code": " 7203 "},
+        {"code": ""},
+        {"code": 7203},
+        {"date": "2024-02-30"},
+        {"date": "2024-W01-1"},
+        {"code": "7203", "date": "２０２４-０１-０９"},
+    ],
+)
+def test_financial_summary_rejects_invalid_code_or_date_before_transport(kwargs):
+    transport = FakeTransport([])
+    client = make_client(transport)
+
+    with pytest.raises(ValueError):
+        client.get_financial_summary(**kwargs)
+
+    assert transport.calls == []
+
+
+def test_financial_summary_normalizes_compact_date_before_transport():
+    transport = FakeTransport([page([])])
+    client = make_client(transport)
+
+    client.get_financial_summary(code="7203", date="20240209")
+
+    assert transport.calls[0]["params"] == {"code": "7203", "date": "2024-02-09"}
+
+
 def test_repeated_numeric_pagination_key_raises():
     bars = make_daily_bars(days=1)
     transport = FakeTransport([
