@@ -526,6 +526,16 @@ def test_dedupe_rejects_same_key_with_conflicting_market_values(field, first, se
     assert str(second) not in str(exc_info.value)
 
 
+def test_dedupe_treats_numeric_json_type_changes_as_conflicts():
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100},
+        {"Date": "2024-01-09", "Code": "7203", "Close": 100.0},
+    ]
+    with pytest.raises(ConflictingDuplicateRecordError) as exc_info:
+        dedupe_records(rows, ("Date", "Code"))
+    assert exc_info.value.conflicting_fields == ("Close",)
+
+
 def test_fetch_all_pages_fails_closed_on_conflicting_duplicate_across_pages():
     first = {"Date": "2024-01-09", "Code": "7203", "AdjFactor": 1.0, "ExRT": None}
     conflicting = dict(first, AdjFactor=0.5, ExRT="1")
