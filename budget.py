@@ -6,6 +6,7 @@
 """
 
 import math
+from decimal import Decimal, InvalidOperation, localcontext
 from numbers import Integral
 
 # 日本株の1単元あたりの株数
@@ -34,39 +35,65 @@ def _as_finite_float(value):
     return number
 
 
-def unit_cost_jp(close):
-    """日本株1単元（100株）の目安金額。終値が不正なら None。"""
-    price = _as_finite_float(close)
+def _as_finite_decimal(value):
+    """有限な数値を十進表記の Decimal にする。"""
+    number = _as_finite_float(value)
+    if number is None:
+        return None
+    try:
+        return Decimal(str(number))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _unit_cost_decimal(close):
+    """丸め誤差を避けた日本株1単元（100株）の金額。"""
+    price = _as_finite_decimal(close)
     if price is None or price <= 0:
         return None
-    cost = price * UNIT_SHARES_JP
-    # 有限な終値でも100倍でinfになり得る。infを表示・保存へ渡さない。
-    if not math.isfinite(cost):
+    return price * UNIT_SHARES_JP
+
+
+def unit_cost_jp(close):
+    """日本株1単元（100株）の目安金額。終値が不正なら None。"""
+    cost = _unit_cost_decimal(close)
+    if cost is None:
         return None
-    return cost
+    try:
+        result = float(cost)
+    except (OverflowError, ValueError):
+        return None
+    # 有限な終値でも100倍でfloatのinfになる場合はNone。
+    if not math.isfinite(result):
+        return None
+    return result
 
 
 def affordable_units(budget, close):
     """予算で買える単元数（切り捨て）。計算できない場合は None。"""
-    cost = unit_cost_jp(close)
-    amount = _as_finite_float(budget)
+    cost = _unit_cost_decimal(close)
+    amount = _as_finite_decimal(budget)
     if cost is None or amount is None or amount < 0:
         return None
-    units = amount // cost
-    # 商がinf（int変換で例外）や上限超（巨大int）になる場合は
-    # 頭打ちで誤表示せず、計算できないものとしてNoneにする。
-    if not math.isfinite(units) or units > _MAX_UNITS:
-        return None
-    return int(units)
+    # 先に上限と比較し、極端に大きな商を計算しない。
+    # Decimalで計算することで、1.1円×100株=110円などの境界を
+    # floatの二進丸め誤差で誤って予算外にしない。
+    with localcontext() as context:
+        context.prec = 50
+        if amount > cost * Decimal(_MAX_UNITS):
+            return None
+        units = amount // cost
+        if units > _MAX_UNITS:
+            return None
+        return int(units)
 
 
 def within_budget(budget, close):
     """1単元が予算以下なら True、超えるなら False。計算不能なら None。"""
-    cost = unit_cost_jp(close)
-    amount = _as_finite_float(budget)
+    cost = _unit_cost_decimal(close)
+    amount = _as_finite_decimal(budget)
     if cost is None or amount is None or amount < 0:
         return None
-    # 単元数の表示上限とは独立して、1単元を買えるかだけを判定する。
     return amount >= cost
 
 
