@@ -47,8 +47,9 @@ def normalize_daily_bars(
       - "split_rights_adjusted": 分割・併合・ライツイシュー調整済み系列
         （現金配当調整を含まない）。調整価格が欠ける場合にrawへfallbackしない。
 
-    取引なしを示す全OHLC+Volume NULL行だけを除外する。部分欠損、重複、
-    不正な日付・価格・OHLC関係は停止する。Volume NULLは未知として保持する。
+    取引なしを示す全OHLC+Volume NULL行だけを除外する。取引行の部分欠損、
+    重複、不正な日付・価格・OHLC関係は停止する。AdjustmentFactorは必須・
+    有限・正数として保持し、point-in-time再構成に必要な履歴を失わない。
     """
     if price_basis not in ("raw", "split_rights_adjusted"):
         raise ValueError("price_basis must be 'raw' or 'split_rights_adjusted'")
@@ -111,6 +112,12 @@ def normalize_daily_bars(
         if volume is not None and volume < 0:
             raise ValueError(f"record[{index}] has negative volume")
 
+        adjustment_factor = _number(
+            record.get("AdjustmentFactor"), "AdjustmentFactor"
+        )
+        if adjustment_factor <= 0:
+            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+
         normalized.append({
             "Date": day.isoformat(),
             "Code": code,
@@ -119,6 +126,7 @@ def normalize_daily_bars(
             "Low": low,
             "Close": close,
             "Volume": volume,
+            "AdjustmentFactor": adjustment_factor,
             "Provider": "J-Quants",
             "PriceBasis": price_basis,
             "AdjustmentScope": (

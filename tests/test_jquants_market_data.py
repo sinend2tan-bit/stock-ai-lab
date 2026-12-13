@@ -21,6 +21,7 @@ def test_raw_basis_maps_only_unadjusted_fields():
     assert rows[0]["Close"] == records[0]["Close"]
     assert rows[0]["PriceBasis"] == "raw"
     assert rows[0]["AdjustmentScope"] == "none"
+    assert rows[0]["AdjustmentFactor"] == records[0]["AdjustmentFactor"]
 
 
 def test_adjusted_basis_uses_adjusted_fields_and_marks_scope():
@@ -35,6 +36,7 @@ def test_adjusted_basis_uses_adjusted_fields_and_marks_scope():
     assert rows[0]["Close"] == 99999.0
     assert rows[0]["PriceBasis"] == "split_rights_adjusted"
     assert rows[0]["AdjustmentScope"] == ADJUSTMENT_SCOPE
+    assert rows[0]["AdjustmentFactor"] == records[0]["AdjustmentFactor"]
 
 
 def test_adjusted_basis_does_not_fallback_to_raw_when_missing():
@@ -93,6 +95,19 @@ def test_traded_rows_require_volume_for_selected_basis():
                     AdjustmentVolume=None)
     with pytest.raises(ValueError, match="missing split_rights_adjusted Volume"):
         normalize_daily_bars([adjusted], price_basis="split_rights_adjusted")
+
+
+
+def test_adjustment_factor_is_required_finite_positive_and_preserved():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    for invalid in (None, 0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="AdjustmentFactor"):
+            normalize_daily_bars([dict(record, AdjustmentFactor=invalid)])
+
+    missing = dict(record)
+    missing.pop("AdjustmentFactor")
+    with pytest.raises(ValueError, match="AdjustmentFactor"):
+        normalize_daily_bars([missing])
 
 
 def test_no_trade_row_with_adjusted_values_is_rejected():
