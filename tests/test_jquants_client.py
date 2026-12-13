@@ -468,6 +468,39 @@ def test_get_trading_calendar_rejects_empty_date_bounds():
         client.get_trading_calendar("2024-01-01", " ")
 
 
+@pytest.mark.parametrize(
+    ("from_date", "to_date"),
+    [
+        ("2024-02-30", "2024-03-01"),
+        ("2024-01-01", "2024-13-01"),
+        ("2024/01/01", "2024-01-31"),
+        ("2024-02-01", "2024-01-31"),
+    ],
+)
+def test_get_trading_calendar_rejects_invalid_or_reversed_bounds_before_transport(
+    from_date, to_date
+):
+    transport = FakeTransport([])
+    client = make_client(transport)
+
+    with pytest.raises(ValueError):
+        client.get_trading_calendar(from_date, to_date)
+
+    assert transport.calls == []
+
+
+def test_get_trading_calendar_normalizes_compact_dates_before_transport():
+    transport = FakeTransport([page([{"Date": "2024-01-09", "HolDiv": "1"}])])
+    client = make_client(transport)
+
+    client.get_trading_calendar("20240101", "20240131")
+
+    assert transport.calls[0]["params"] == {
+        "from": "2024-01-01",
+        "to": "2024-01-31",
+    }
+
+
 # --- errors / key hygiene ------------------------------------------------
 
 
