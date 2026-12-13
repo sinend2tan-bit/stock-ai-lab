@@ -52,7 +52,7 @@ def test_no_trade_all_null_row_is_skipped_but_partial_null_is_rejected():
     }
     assert normalize_daily_bars([no_trade]) == []
     partial = dict(record, Close=None)
-    with pytest.raises(ValueError, match="partially missing"):
+    with pytest.raises(ValueError, match="missing raw OHLC"):
         normalize_daily_bars([partial])
 
 
