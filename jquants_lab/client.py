@@ -437,6 +437,19 @@ class JQuantsClient:
             anomalies=anomalies,
         )
 
+    def get_trading_calendar(self, from_date: str, to_date: str) -> FetchResult:
+        """指定期間の東証/大阪取引所カレンダー。HolDivは未加工で返す。"""
+        if not isinstance(from_date, str) or not from_date.strip():
+            raise ValueError("from_date must be a non-empty string")
+        if not isinstance(to_date, str) or not to_date.strip():
+            raise ValueError("to_date must be a non-empty string")
+        return self.fetch_all_pages(
+            "/v2/markets/calendar",
+            params={"from": from_date.strip(), "to": to_date.strip()},
+            data_key="data",
+            key_fields=("Date",),
+        )
+
     def get_daily_bars(self, date: str) -> FetchResult:
         """単一日の全銘柄日足。調整済み/未調整は行内のフィールドで区別される。"""
         result = self.fetch_all_pages(
