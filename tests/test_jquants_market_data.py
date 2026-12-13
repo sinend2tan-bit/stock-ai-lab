@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jquants_lab.market_data import (
     ADJUSTMENT_SCOPE,
+    extract_adjustment_events,
     normalize_daily_bars,
 )
 from jquants_lab.synthetic import make_daily_bars
@@ -120,3 +121,63 @@ def test_no_trade_row_with_adjusted_values_is_rejected():
     }
     with pytest.raises(ValueError, match="adjusted values on a no-trade row"):
         normalize_daily_bars([no_trade], price_basis="split_rights_adjusted")
+
+def test_normalizer_preserves_ex_rights_type_and_requires_it_for_non_unit_factor():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.5
+    record["ExRT"] = "1"
+    row = normalize_daily_bars([record])[0]
+    assert row["AdjustmentFactor"] == 0.5
+    assert row["ExRightsType"] == "1"
+
+    missing_type = dict(record)
+    missing_type.pop("ExRT")
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        normalize_daily_bars([missing_type])
+
+
+def test_extract_adjustment_events_preserves_no_trade_event_rows():
+    ordinary = make_daily_bars(codes=("7203",), days=1)[0]
+    no_trade_event = {
+        "Date": "2024-01-10", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 0.5, "ExRT": "3",
+    }
+    rows = [ordinary, no_trade_event]
+    events = extract_adjustment_events(rows)
+    assert events == [{
+        "Date": "2024-01-10", "Code": "7203",
+        "AdjustmentFactor": 0.5, "ExRightsType": "3",
+    }]
+    # Normal bar output still excludes the no-trade OHLCV row; callers must
+    # persist the separate event stream before discarding original records.
+    assert len(normalize_daily_bars(rows)) == 1
+
+
+def test_extract_adjustment_events_ignores_no_action_rows():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    assert extract_adjustment_events([record]) == []
+
+
+@pytest.mark.parametrize("bad_type", ["0", "4", 1, True, "split"])
+def test_extract_adjustment_events_rejects_unknown_ex_rights_type(bad_type):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["ExRT"] = bad_type
+    with pytest.raises(ValueError, match="invalid ExRightsType"):
+        extract_adjustment_events([record])
+
+
+def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    missing_type = dict(record, AdjustmentFactor=0.5)
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        extract_adjustment_events([missing_type])
+
+    missing_factor = dict(record, ExRT="1")
+    missing_factor.pop("AdjustmentFactor")
+    with pytest.raises(ValueError, match="without AdjustmentFactor"):
+        extract_adjustment_events([missing_factor])
+
+    with pytest.raises(ValueError, match="duplicate daily bar"):
+        extract_adjustment_events([record, dict(record)])
+
