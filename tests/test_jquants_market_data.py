@@ -126,6 +126,7 @@ def test_no_trade_row_with_adjusted_values_is_rejected():
     no_trade = {
         "Date": "2024-01-10", "Code": "7203",
         "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentFactor": 1.0,
         "AdjustmentOpen": 10.0, "AdjustmentHigh": 11.0,
         "AdjustmentLow": 9.0, "AdjustmentClose": 10.0,
         "AdjustmentVolume": None,
