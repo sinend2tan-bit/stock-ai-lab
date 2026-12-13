@@ -191,7 +191,11 @@ def dedupe_records(
     records: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
 ) -> tuple[list[dict[str, Any]], int]:
-    """同一payloadだけを重複除去し、同一キーの内容競合はfail-closedにする。"""
+    """この取得バッチ内で同一payloadだけを重複除去し、同一キー競合はfail-closed。
+
+    別リクエスト・別取得日のrevision競合は検出しない。append-only保存層で
+    snapshot/retrieval identityを含めて別途検証すること。
+    """
     seen: dict[str, str] = {}
     unique: list[dict[str, Any]] = []
     duplicates = 0
