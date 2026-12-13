@@ -25,11 +25,12 @@ def test_raw_basis_maps_only_unadjusted_fields():
 
 def test_adjusted_basis_uses_adjusted_fields_and_marks_scope():
     records = make_daily_bars(codes=("7203",), days=2)
-    records[0]["AdjustmentOpen"] = 100000.0
-    records[0]["AdjustmentHigh"] = 105000.0
-    records[0]["AdjustmentLow"] = 99000.0
-    records[0]["AdjustmentClose"] = 99999.0
-    records[0]["AdjustmentVolume"] = records[0]["Volume"]
+    for record in records:
+        record["AdjustmentOpen"] = 100000.0
+        record["AdjustmentHigh"] = 105000.0
+        record["AdjustmentLow"] = 99000.0
+        record["AdjustmentClose"] = 99999.0
+        record["AdjustmentVolume"] = record["Volume"]
     rows = normalize_daily_bars(records, price_basis="split_rights_adjusted")
     assert rows[0]["Close"] == 99999.0
     assert rows[0]["PriceBasis"] == "split_rights_adjusted"
@@ -81,3 +82,26 @@ def test_records_are_sorted_by_code_then_date():
 def test_unknown_price_basis_is_rejected():
     with pytest.raises(ValueError, match="price_basis"):
         normalize_daily_bars([], price_basis="auto_adjust")
+
+
+def test_traded_rows_require_volume_for_selected_basis():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    with pytest.raises(ValueError, match="incomplete raw OHLC/Volume"):
+        normalize_daily_bars([dict(record, Volume=None)])
+    adjusted = dict(record, AdjustmentOpen=100.0, AdjustmentHigh=105.0,
+                    AdjustmentLow=99.0, AdjustmentClose=103.0,
+                    AdjustmentVolume=None)
+    with pytest.raises(ValueError, match="missing split_rights_adjusted Volume"):
+        normalize_daily_bars([adjusted], price_basis="split_rights_adjusted")
+
+
+def test_no_trade_row_with_adjusted_values_is_rejected():
+    no_trade = {
+        "Date": "2024-01-10", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
+        "AdjustmentOpen": 10.0, "AdjustmentHigh": 11.0,
+        "AdjustmentLow": 9.0, "AdjustmentClose": 10.0,
+        "AdjustmentVolume": None,
+    }
+    with pytest.raises(ValueError, match="adjusted values on a no-trade row"):
+        normalize_daily_bars([no_trade], price_basis="split_rights_adjusted")
