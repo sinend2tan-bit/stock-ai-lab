@@ -81,13 +81,16 @@ def normalize_daily_bars(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
-        raw_prices = [record.get(name) for name in price_fields]
+        raw_ohlc = [record.get(name) for name in RAW_FIELDS]
         raw_volume = record.get(volume_field)
-        if all(value is None for value in raw_prices) and raw_volume is None:
-            # J-Quants documents all-day no-trade rows as all OHLC/Vo NULL.
+        # No-trade is identified from the provider's unadjusted source fields,
+        # regardless of which price basis the caller selected.
+        if all(value is None for value in raw_ohlc) and record.get("Volume") is None:
             continue
+
+        raw_prices = [record.get(name) for name in price_fields]
         if any(value is None for value in raw_prices):
-            raise ValueError(f"record[{index}] has partially missing {price_basis} OHLC")
+            raise ValueError(f"record[{index}] has missing {price_basis} OHLC")
 
         open_, high, low, close = [
             _number(value, field) for value, field in zip(raw_prices, price_fields)
