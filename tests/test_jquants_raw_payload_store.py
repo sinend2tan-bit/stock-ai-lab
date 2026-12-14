@@ -131,3 +131,19 @@ def test_store_requires_nonempty_exact_frozenset_allowlist():
         InMemoryRawPayloadStore(supported_parsers=frozenset())
     with pytest.raises(ValueError, match="non-empty frozenset"):
         InMemoryRawPayloadStore(supported_parsers={PARSER})
+
+
+def test_content_address_collision_never_overwrites_existing_object(monkeypatch):
+    import jquants_lab.raw_payload_store as module
+
+    class ConstantDigest:
+        def hexdigest(self):
+            return "c" * 64
+
+    monkeypatch.setattr(module.hashlib, "sha256", lambda _payload: ConstantDigest())
+    target = store()
+    first = target.put(b"first payload", parser_identity=PARSER)
+    assert first.sha256 == "c" * 64
+    with pytest.raises(ValueError, match="overwrite refused"):
+        target.put(b"different payload", parser_identity=PARSER)
+    assert target._objects[first.sha256] == b"first payload"
