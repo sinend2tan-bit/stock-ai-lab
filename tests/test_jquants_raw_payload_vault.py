@@ -491,7 +491,7 @@ def test_parser_rejects_code_with_log_injection_text():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)
 
-    with pytest.raises(ValueError, match="canonical 4- or 5-digit"):
+    with pytest.raises(ValueError, match="canonical 4- or 5-character"):
         derive_event_observation(snap, raw, record_ordinal=0)
 
 
@@ -521,3 +521,13 @@ def test_parser_rejects_availability_evidence_reference_with_newline():
             source_available_at_utc="2024-01-01T00:00:00Z",
             availability_evidence_ref="evidence\nsecret=leak",
         )
+
+
+
+def test_parser_accepts_canonical_alphanumeric_jquants_code():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"285A","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    assert observation.code == "285A"
