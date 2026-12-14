@@ -407,3 +407,19 @@ def test_canonical_exact_factor_rejects_float_underflow_to_zero():
         extract_adjustment_events([record])
     with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
         normalize_daily_bars([record])
+
+
+@pytest.mark.parametrize(
+    "factor",
+    [Decimal("1e-10000"), "1e-10000"],
+    ids=["decimal-underflow", "string-underflow"],
+)
+def test_adjustment_factor_rejects_positive_exact_values_not_representable_as_float(factor):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = factor
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="cannot be represented as a positive float"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="cannot be represented as a positive float"):
+        normalize_daily_bars([record])
