@@ -96,12 +96,16 @@ def test_rounding_is_half_up_only_at_the_final_result():
 
 
 def test_exact_decimal_factor_is_used_not_float_compatibility_value():
-    record = bar("2024-01-10", close="10")
-    record["AdjustmentFactor"] = 0.12345678901234568
-    record["AdjustmentFactorExact"] = "0.12345678901234567890123456789"
-    rows = reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-10")
-    assert rows[0]["PITPriceCumFactor"] == "1/1"
-    assert rows[0]["PITClose"] == 10.0
+    from fractions import Fraction
+
+    old = bar("2024-01-10", close="10")
+    event = bar("2024-01-11", close="8", factor="0.12345678901234567890123456789", event="1")
+    event["AdjustmentFactor"] = 0.12345678901234568
+    event["AdjustmentFactorExact"] = "0.12345678901234567890123456789"
+    rows = reconstruct_point_in_time_ohlcv([old, event], as_of_date="2024-01-11")
+    expected = Fraction(Decimal("0.12345678901234567890123456789"))
+    assert rows[0]["PITPriceCumFactor"] == f"{expected.numerator}/{expected.denominator}"
+    assert rows[1]["PITPriceCumFactor"] == "1/1"
 
 
 @pytest.mark.parametrize("bad", [None, Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1")])
