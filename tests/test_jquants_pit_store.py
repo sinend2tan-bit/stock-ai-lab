@@ -153,7 +153,7 @@ def test_event_observation_rejects_invalid_factor_tokens(factor):
 
 
 def test_snapshot_rejects_endpoint_query_and_fingerprint_tampering():
-    with pytest.raises(ValueError, match="query strings"):
+    with pytest.raises(ValueError, match="query strings|credential-like material"):
         create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars?token=secret", request_params={},
