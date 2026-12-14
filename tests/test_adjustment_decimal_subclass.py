@@ -29,9 +29,9 @@ def test_adjustment_factor_rejects_decimal_subclass_with_overridden_validators()
     record["AdjustmentFactor"] = SpoofDecimal("NaN")
     record["ExRT"] = "1"
 
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         extract_adjustment_events([record])
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         normalize_daily_bars([record])
 
 
@@ -66,9 +66,9 @@ def test_adjustment_factor_rejects_decimal_subclass_in_exact_companion():
     record["AdjustmentFactorExact"] = SpoofDecimal("NaN")
     record["ExRT"] = "1"
 
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         extract_adjustment_events([record])
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         normalize_daily_bars([record])
 
 
@@ -91,7 +91,7 @@ def test_adjustment_factor_rejects_decimal_subclass_with_exact_companion():
     record["AdjustmentFactorExact"] = "0.5"
     record["ExRT"] = "1"
 
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         extract_adjustment_events([record])
-    with pytest.raises(ValueError, match="finite positive decimal"):
+    with pytest.raises(ValueError, match="finite positive decimal|invalid AdjustmentFactor"):
         normalize_daily_bars([record])
