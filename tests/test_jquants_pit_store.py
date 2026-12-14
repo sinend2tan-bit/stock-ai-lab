@@ -66,13 +66,13 @@ def test_event_observations_preserve_exact_factor_and_same_day_duplicates():
     one = create_event_observation(
         snapshot=snap, record_ordinal=4, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.1234567890123456789",
-        availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+        availability_state="known", source_available_at_utc="2024-01-01T23:00:00Z",
         availability_evidence_ref="synthetic://availability-proof/1",
     )
     two = create_event_observation(
         snapshot=snap, record_ordinal=5, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
-        availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+        availability_state="known", source_available_at_utc="2024-01-01T23:00:00Z",
         availability_evidence_ref="synthetic://availability-proof/1",
     )
     assert one.record_ordinal != two.record_ordinal
