@@ -227,3 +227,21 @@ def test_strict_as_of_from_vault_fails_closed_when_page_bytes_are_missing():
             as_of_utc="2024-01-15T00:00:00Z",
             as_of_date="2024-01-15",
         )
+
+
+
+def test_strict_as_of_from_vault_rejects_duplicate_record_observations():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    with pytest.raises(RawPayloadVaultError, match="duplicate observation"):
+        strict_as_of_observations_from_vault(
+            [observation, observation],
+            [snap],
+            vault,
+            as_of_utc="2024-01-15T00:00:00Z",
+            as_of_date="2024-01-15",
+        )
