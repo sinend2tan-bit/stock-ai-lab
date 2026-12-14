@@ -68,7 +68,9 @@ class InMemoryRawPayloadVault:
             raise RawPayloadVaultError("raw payload is not present in this process")
         if snapshot != stored_snapshot:
             raise RawPayloadVaultError("snapshot metadata does not match stored snapshot identity")
-        raw_payload = self._payloads[snapshot.snapshot_id]
+        raw_payload = self._payloads.get(snapshot.snapshot_id)
+        if raw_payload is None:
+            raise RawPayloadVaultError("raw payload bytes are missing for the stored snapshot")
         if len(raw_payload) != snapshot.raw_payload_bytes:
             raise RawPayloadVaultError("stored raw payload byte count no longer matches snapshot")
         digest = hashlib.sha256(raw_payload).hexdigest()
@@ -95,11 +97,15 @@ def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) ->
             result[key] = value
         return result
 
+    def reject_nonstandard_constant(token: str) -> None:
+        raise RawPayloadVaultError(f"non-standard JSON constant is not allowed: {token}")
+
     try:
         root = json.loads(
             raw_payload.decode("utf-8"),
             parse_float=_JsonNumberToken,
             parse_int=_JsonNumberToken,
+            parse_constant=reject_nonstandard_constant,
             object_pairs_hook=unique_object,
         )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
