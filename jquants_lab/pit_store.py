@@ -176,8 +176,8 @@ class EventObservation:
             raise ValueError("effective_date must be YYYY-MM-DD") from exc
         if day.isoformat() != self.effective_date:
             raise ValueError("effective_date must be YYYY-MM-DD")
-        if self.ex_rights_type not in {"1", "2", "3"}:
-            raise ValueError("ex_rights_type must be 1, 2, or 3")
+        if type(self.ex_rights_type) is not str or self.ex_rights_type not in {"1", "2", "3"}:
+            raise ValueError("ex_rights_type must be a canonical string: 1, 2, or 3")
         if type(self.availability_state) is not str:
             raise ValueError("availability_state must be a string")
         if self.availability_state == "known":
