@@ -327,3 +327,19 @@ def test_parser_rejects_string_adjfactor_instead_of_numeric_token():
 
     with pytest.raises(RawPayloadVaultError, match="JSON numeric token"):
         derive_event_observation(snap, raw, record_ordinal=0)
+
+
+def test_event_observation_rejects_ex_rights_type_string_subclass_spoofing():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    valid = derive_event_observation(snap, raw, record_ordinal=0)
+
+    class ForgedString(str):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash("1")
+
+    with pytest.raises(ValueError, match="canonical string"):
+        replace(valid, ex_rights_type=ForgedString("forged"))
