@@ -261,3 +261,29 @@ def test_classification_metrics_preserves_single_float_label_mapping_key():
     metrics = classification_metrics([1.0, 1.0], [1.0, 1.0], labels=(1.0,))
     assert list(metrics["per_label"]) == [1.0]
     assert metrics["per_label"][1.0]["support"] == 2
+
+def test_classification_metrics_rejects_non_finite_decimal_labels():
+    from decimal import Decimal
+
+    for bad in (
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+    ):
+        with pytest.raises(ValueError, match="non-finite"):
+            classification_metrics([bad], [bad], labels=(bad,))
+        with pytest.raises(ValueError, match="non-finite"):
+            classification_metrics([bad], [0], labels=(bad,))
+        with pytest.raises(ValueError, match="non-finite"):
+            classification_metrics([0], [bad], labels=(bad,))
+
+
+def test_classification_metrics_accepts_finite_decimal_label():
+    from decimal import Decimal
+
+    label = Decimal("1.25")
+    metrics = classification_metrics([label, label], [label, label], labels=(label,))
+    assert metrics["balanced_accuracy"] == 1.0
+    assert metrics["per_label"][label]["support"] == 2
+
