@@ -92,6 +92,7 @@ def test_read_rejects_parser_identity_mutated_after_receipt_issue():
     with pytest.raises(ValueError, match="receipt"):
         target.read(ref)
 
+
 def test_read_rejects_mutated_parser_identity_with_string_subclass():
     class ForgedString(str):
         def __eq__(self, other):
