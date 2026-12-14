@@ -48,6 +48,16 @@ def chronological_split(
         embargo = timedelta(days=embargo_days)
     except OverflowError as exc:
         raise ValueError("embargo_days is too large") from exc
+    # embargo 加算が date 範囲を超える場合、その境界より後の日付は
+    # 存在しないため、該当分割には何も入らない (OverflowError にしない)。
+    def _after_embargo(boundary: date) -> Optional[date]:
+        try:
+            return boundary + embargo
+        except OverflowError:
+            return None
+
+    validation_after = _after_embargo(train_until)
+    test_after = _after_embargo(validation_until)
     train: list[Any] = []
     validation: list[Any] = []
     test: list[Any] = []
@@ -69,11 +79,12 @@ def chronological_split(
                 train.append(item)
         elif day <= validation_until:
             if (
-                day > train_until + embargo
+                validation_after is not None
+                and day > validation_after
                 and (label_end is None or label_end <= validation_until)
             ):
                 validation.append(item)
-        elif day > validation_until + embargo:
+        elif test_after is not None and day > test_after:
             test.append(item)
     return train, validation, test
 
@@ -169,34 +180,82 @@ def forward_returns(
     return results
 
 
+def _label_key(value: Any) -> tuple[type, Any]:
+    """型まで含めたラベル同一性。True と 1、1 と 1.0 を同一視しない。"""
+    return (type(value), value)
+
+
+def _validate_label(value: Any, field: str) -> None:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must not contain bool labels")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{field} must not contain non-finite labels")
+    try:
+        hash(value)
+    except TypeError as exc:
+        raise ValueError(f"{field} labels must be hashable") from exc
+
+
 def classification_metrics(
     y_true: Sequence[Any],
     y_pred: Sequence[Any],
     labels: Sequence[Any] = (-1, 0, 1),
 ) -> dict[str, Any]:
-    """バランス精度とクラス別 precision/recall を計算する (sklearn 不要)。"""
+    """バランス精度とクラス別 precision/recall を計算する (sklearn 不要)。
+
+    入力境界は fail-closed: 空入力・未知ラベル・bool/非有限ラベル・
+    文字列の y は、誤解を招く指標 (未知ラベルだけでも accuracy=1.0 等)
+    を返さず ValueError で中止する。ラベルの同一性は型まで含める。
+    """
+    for field, values in (("y_true", y_true), ("y_pred", y_pred), ("labels", labels)):
+        if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+            raise ValueError(f"{field} must be a sequence")
     if len(y_true) != len(y_pred):
         raise ValueError("y_true and y_pred must have the same length")
-    try:
-        unique_labels = list(dict.fromkeys(labels))
-    except TypeError as exc:
-        raise ValueError("labels must be hashable") from exc
-    labels = unique_labels
+    if len(y_true) == 0:
+        raise ValueError("y_true and y_pred must not be empty")
+    unique_labels: list[Any] = []
+    seen: set[tuple[type, Any]] = set()
+    for label in labels:
+        _validate_label(label, "labels")
+        key = _label_key(label)
+        if key not in seen:
+            seen.add(key)
+            unique_labels.append(label)
+    if not unique_labels:
+        raise ValueError("labels must not be empty")
+    for field, values in (("y_true", y_true), ("y_pred", y_pred)):
+        for value in values:
+            _validate_label(value, field)
+            if _label_key(value) not in seen:
+                raise ValueError(f"{field} contains a value outside labels: {value!r}")
     per_label: dict[Any, dict[str, float]] = {}
     recalls: list[float] = []
-    for label in labels:
-        tp = sum(1 for t, p in zip(y_true, y_pred) if t == label and p == label)
-        fp = sum(1 for t, p in zip(y_true, y_pred) if t != label and p == label)
-        fn = sum(1 for t, p in zip(y_true, y_pred) if t == label and p != label)
+    for label in unique_labels:
+        key = _label_key(label)
+        tp = sum(
+            1
+            for t, p in zip(y_true, y_pred)
+            if _label_key(t) == key and _label_key(p) == key
+        )
+        fp = sum(
+            1
+            for t, p in zip(y_true, y_pred)
+            if _label_key(t) != key and _label_key(p) == key
+        )
+        fn = sum(
+            1
+            for t, p in zip(y_true, y_pred)
+            if _label_key(t) == key and _label_key(p) != key
+        )
         precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
         recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
         per_label[label] = {"precision": precision, "recall": recall, "support": tp + fn}
         recalls.append(recall)
-    balanced_accuracy = sum(recalls) / len(recalls) if recalls else 0.0
+    balanced_accuracy = sum(recalls) / len(recalls)
     accuracy = (
-        sum(1 for t, p in zip(y_true, y_pred) if t == p) / len(y_true)
-        if y_true
-        else 0.0
+        sum(1 for t, p in zip(y_true, y_pred) if _label_key(t) == _label_key(p))
+        / len(y_true)
     )
     return {
         "n": len(y_true),
@@ -216,6 +275,18 @@ class EvaluationResult:
     note: str = ""
 
 
+def _finite_metric(value: Any, field: str) -> float:
+    if isinstance(value, bool) or isinstance(value, (str, bytes)):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(numeric):
+        raise ValueError(f"{field} must be a finite number")
+    return numeric
+
+
 def compare_evaluations(
     baseline: EvaluationResult,
     candidate: EvaluationResult,
@@ -223,9 +294,41 @@ def compare_evaluations(
     """固定モデル (baseline) と候補モデルの共通指標の差分を返す。
 
     採用判断そのものは行わない。未使用期間での比較と別途承認が前提。
+    入力境界は fail-closed: 評価件数 (n_evaluated) が一致しない比較、
+    共通指標のない比較、bool/文字列/非有限の指標値は、誤解を招く差分
+    (NaN 差分や件数の違う同士の改善幅等) を返さず ValueError で中止する。
     """
+    for field, result in (("baseline", baseline), ("candidate", candidate)):
+        if not isinstance(result, EvaluationResult):
+            raise ValueError(f"{field} must be an EvaluationResult")
+        if not isinstance(result.model_name, str) or not result.model_name.strip():
+            raise ValueError(f"{field}.model_name must be a non-empty string")
+        if not isinstance(result.metrics, Mapping):
+            raise ValueError(f"{field}.metrics must be a mapping")
+        if (
+            isinstance(result.n_evaluated, bool)
+            or not isinstance(result.n_evaluated, int)
+            or result.n_evaluated <= 0
+        ):
+            raise ValueError(f"{field}.n_evaluated must be a positive integer")
+    if baseline.n_evaluated != candidate.n_evaluated:
+        raise ValueError(
+            "baseline and candidate must be evaluated on the same number "
+            f"of samples ({baseline.n_evaluated} != {candidate.n_evaluated})"
+        )
+    shared = [name for name in baseline.metrics if name in candidate.metrics]
+    if not shared:
+        raise ValueError("baseline and candidate share no metrics to compare")
     deltas: dict[str, float] = {}
-    for name, base_value in baseline.metrics.items():
-        if name in candidate.metrics:
-            deltas[name] = candidate.metrics[name] - base_value
+    for name in shared:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("metric names must be non-empty strings")
+        base_value = _finite_metric(baseline.metrics[name], f"baseline metric {name!r}")
+        candidate_value = _finite_metric(
+            candidate.metrics[name], f"candidate metric {name!r}"
+        )
+        delta = candidate_value - base_value
+        if not math.isfinite(delta):
+            raise ValueError(f"metric {name!r} delta is not finite")
+        deltas[name] = delta
     return deltas

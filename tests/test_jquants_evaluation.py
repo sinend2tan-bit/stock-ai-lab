@@ -160,8 +160,8 @@ def test_classification_metrics_known_values():
 
 
 def test_compare_evaluations_returns_deltas_only_for_shared_metrics():
-    baseline = EvaluationResult("fixed", {"balanced_accuracy": 0.40, "n": 100.0})
-    candidate = EvaluationResult("candidate", {"balanced_accuracy": 0.45})
+    baseline = EvaluationResult("fixed", {"balanced_accuracy": 0.40, "n": 100.0}, n_evaluated=100)
+    candidate = EvaluationResult("candidate", {"balanced_accuracy": 0.45}, n_evaluated=100)
     deltas = compare_evaluations(baseline, candidate)
     assert deltas == {"balanced_accuracy": pytest.approx(0.05)}
 
@@ -207,3 +207,44 @@ def test_classification_metrics_dedupes_labels_and_rejects_unhashable():
     assert list(metrics["per_label"]) == [1]
     with pytest.raises(ValueError):
         classification_metrics([1], [1], labels=([1],))
+
+
+def test_classification_metrics_rejects_misleading_inputs():
+    # 未知ラベルだけでも accuracy=1.0 になる旧挙動を防ぐ。
+    for y_true, y_pred, labels in (
+        ([2, 2], [2, 2], (-1, 0, 1)),
+        ([], [], (-1, 0, 1)),
+        ([1], [1], ()),
+        ([True], [1], (1,)),
+        ([1.0], [1], (1,)),
+        ("11", "11", ("1",)),
+        ([float("nan")], [float("nan")], (float("nan"),)),
+    ):
+        with pytest.raises(ValueError):
+            classification_metrics(y_true, y_pred, labels=labels)
+
+
+def test_compare_evaluations_rejects_misleading_comparisons():
+    good = EvaluationResult("fixed", {"balanced_accuracy": 0.40}, n_evaluated=100)
+    for candidate in (
+        EvaluationResult("cand", {"balanced_accuracy": 0.90}, n_evaluated=3),
+        EvaluationResult("cand", {"other": 0.90}, n_evaluated=100),
+        EvaluationResult("cand", {"balanced_accuracy": float("nan")}, n_evaluated=100),
+        EvaluationResult("cand", {"balanced_accuracy": float("inf")}, n_evaluated=100),
+        EvaluationResult("cand", {"balanced_accuracy": True}, n_evaluated=100),
+        EvaluationResult("cand", {"balanced_accuracy": "0.90"}, n_evaluated=100),
+        EvaluationResult("cand", {"balanced_accuracy": 0.90}, n_evaluated=0),
+    ):
+        with pytest.raises(ValueError):
+            compare_evaluations(good, candidate)
+
+
+def test_chronological_split_embargo_overflow_at_date_max():
+    train, validation, test = chronological_split(
+        [date(9999, 12, 31)],
+        date_of=lambda item: item,
+        train_until=date(9999, 12, 30),
+        validation_until=date(9999, 12, 31),
+        embargo_days=10,
+    )
+    assert train == [] and validation == [] and test == []
