@@ -248,3 +248,16 @@ def test_chronological_split_embargo_overflow_at_date_max():
         embargo_days=10,
     )
     assert train == [] and validation == [] and test == []
+
+
+def test_classification_metrics_rejects_distinct_typed_labels_that_collide_as_dict_keys():
+    # The metric logic distinguishes int 1 from float 1.0, but a plain dict
+    # cannot represent both as separate per_label keys (1 == 1.0).
+    with pytest.raises(ValueError, match="compare equal as mapping keys"):
+        classification_metrics([1, 1.0], [1, 1.0], labels=(1, 1.0))
+
+
+def test_classification_metrics_preserves_single_float_label_mapping_key():
+    metrics = classification_metrics([1.0, 1.0], [1.0, 1.0], labels=(1.0,))
+    assert list(metrics["per_label"]) == [1.0]
+    assert metrics["per_label"][1.0]["support"] == 2
