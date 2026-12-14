@@ -46,8 +46,9 @@ def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Dec
 
     Exact built-in Decimal values, built-in integers, and unpadded decimal
     strings are accepted. Decimal subclasses are rejected because they can
-    override numeric validation methods. A built-in float is accepted only for 1.0, which is exactly
-    representable and denotes the no-adjustment baseline; non-unit floats and
+    override numeric validation methods. A built-in float is accepted only for
+    1.0, which is exactly representable and denotes the no-adjustment baseline;
+    non-unit floats and
     float subclasses are rejected because their original decimal token cannot
     be recovered. Other numeric-like objects (including NumPy scalars) are
     rejected rather than being stringified into an exact-looking marker.
