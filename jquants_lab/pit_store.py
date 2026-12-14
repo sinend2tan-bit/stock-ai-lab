@@ -230,6 +230,7 @@ def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
         raise ValueError("snapshot chain must begin at page 0 without an input cursor")
     seen: set[str] = set()
     seen_cursors: set[str] = set()
+    seen_payloads: set[str] = set()
     previous_retrieved_at: datetime | None = None
     for index, item in enumerate(pages):
         if item.snapshot_id in seen:
@@ -253,8 +254,9 @@ def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
                 raise ValueError("snapshot pagination cursor lineage is broken")
         elif item.cursor_out is not None:
             raise ValueError("snapshot chain is incomplete: final page has a next cursor")
-        if index > 0 and item.raw_payload_sha256 == pages[index - 1].raw_payload_sha256:
-            raise ValueError("snapshot chain contains duplicate adjacent payloads")
+        if item.raw_payload_sha256 in seen_payloads:
+            raise ValueError("snapshot chain contains duplicate payloads")
+        seen_payloads.add(item.raw_payload_sha256)
     return True
 
 
