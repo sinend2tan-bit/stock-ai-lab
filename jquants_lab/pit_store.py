@@ -82,8 +82,8 @@ class RetrievalSnapshot:
         if self.cursor_out is not None and (not isinstance(self.cursor_out, str) or not self.cursor_out):
             raise ValueError("cursor_out must be a non-empty string or None")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
-        if type(self.http_status) is not int or not 100 <= self.http_status <= 599:
-            raise ValueError("http_status must be an integer HTTP status")
+        if type(self.http_status) is not int or not 200 <= self.http_status <= 299:
+            raise ValueError("http_status must be a successful 2xx response")
         if type(self.raw_payload_bytes) is not int or self.raw_payload_bytes <= 0:
             raise ValueError("raw_payload_bytes must be a positive integer")
         if (not isinstance(self.raw_payload_sha256, str)
@@ -111,8 +111,12 @@ def create_retrieval_snapshot(
     http_status: int, raw_payload: bytes, parser_version: str,
 ) -> RetrievalSnapshot:
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
-    if "?" in endpoint or "#" in endpoint:
-        raise ValueError("endpoint must not contain query strings or fragments")
+    for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
+                        ("source", source), ("api_version", api_version),
+                        ("endpoint", endpoint), ("parser_version", parser_version)):
+        _text(value, name)
+    if not endpoint.startswith("/") or "?" in endpoint or "#" in endpoint:
+        raise ValueError("endpoint must be a path without query strings or fragments")
     params = _params_json(request_params)
     fingerprint = hashlib.sha256(json.dumps(
         [source, api_version, endpoint, params], ensure_ascii=False,
@@ -240,6 +244,8 @@ def strict_as_of_observations(
         raise ValueError("as_of_date must be YYYY-MM-DD") from exc
     if cutoff_day.isoformat() != as_of_date:
         raise ValueError("as_of_date must be YYYY-MM-DD")
+    if cutoff.date() != cutoff_day:
+        raise ValueError("as_of_date must match the UTC date of as_of_utc")
     by_id: dict[str, RetrievalSnapshot] = {}
     for snapshot in snapshots:
         if not isinstance(snapshot, RetrievalSnapshot) or snapshot.snapshot_id in by_id:
@@ -253,6 +259,8 @@ def strict_as_of_observations(
         snapshot = by_id.get(item.snapshot_id)
         if snapshot is None:
             raise ValueError(f"observation[{index}] references an unknown snapshot")
+        if item.payload_sha256 != snapshot.raw_payload_sha256 or item.parser_version != snapshot.parser_version:
+            raise ValueError(f"observation[{index}] provenance does not match its snapshot")
         if datetime.fromisoformat(snapshot.retrieved_at_utc.replace("Z", "+00:00")) > cutoff:
             reason = "retrieved_after_cutoff"
         elif item.effective_date > as_of_date:
