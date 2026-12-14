@@ -174,6 +174,11 @@ def extract_adjustment_events(
             raise ValueError(f"record[{index}] is missing AdjustmentFactor")
         factor_exact = _resolve_exact_adjustment_factor(record, factor_raw, index)
         factor = _number(factor_raw, "AdjustmentFactor")
+        if factor is None or factor <= 0:
+            raise ValueError(
+                f"record[{index}].AdjustmentFactor cannot be represented "
+                "as a positive float"
+            )
         if factor_exact != Decimal("1") and ex_rights_type is None:
             raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
         if ex_rights_type is not None:
@@ -268,6 +273,11 @@ def normalize_daily_bars(
             record, factor_raw, index
         )
         adjustment_factor = _number(factor_raw, "AdjustmentFactor")
+        if adjustment_factor is None or adjustment_factor <= 0:
+            raise ValueError(
+                f"record[{index}].AdjustmentFactor cannot be represented "
+                "as a positive float"
+            )
         ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (
             not isinstance(ex_rights_type, str)
