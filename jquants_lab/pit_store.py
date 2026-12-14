@@ -149,6 +149,7 @@ class EventObservation:
     adjustment_factor_token: str
     availability_state: str
     source_available_at_utc: str | None
+    availability_evidence_ref: str | None
     parser_version: str
     payload_sha256: str
 
@@ -177,9 +178,10 @@ class EventObservation:
             if self.source_available_at_utc is None:
                 raise ValueError("known availability requires source_available_at_utc")
             _utc(self.source_available_at_utc, "source_available_at_utc")
+            _text(self.availability_evidence_ref, "availability_evidence_ref")
         elif self.availability_state == "unknown":
-            if self.source_available_at_utc is not None:
-                raise ValueError("unknown availability must not claim a source timestamp")
+            if self.source_available_at_utc is not None or self.availability_evidence_ref is not None:
+                raise ValueError("unknown availability must not claim a source timestamp or evidence")
         else:
             raise ValueError("availability_state must be known or unknown")
         if (not isinstance(self.payload_sha256, str) or len(self.payload_sha256) != 64
@@ -192,15 +194,24 @@ def create_event_observation(
     effective_date: str, ex_rights_type: str, adjustment_factor_token: str,
     availability_state: str = "unknown",
     source_available_at_utc: str | None = None,
+    availability_evidence_ref: str | None = None,
 ) -> EventObservation:
     if not isinstance(snapshot, RetrievalSnapshot):
         raise ValueError("snapshot must be a RetrievalSnapshot")
+    if availability_state == "known":
+        available = datetime.fromisoformat(
+            _utc(source_available_at_utc, "source_available_at_utc").replace("Z", "+00:00")
+        )
+        retrieved = datetime.fromisoformat(snapshot.retrieved_at_utc.replace("Z", "+00:00"))
+        if available > retrieved:
+            raise ValueError("source availability cannot be later than retrieval")
     return EventObservation(
         snapshot_id=snapshot.snapshot_id, record_ordinal=record_ordinal,
         code=code, effective_date=effective_date, ex_rights_type=ex_rights_type,
         adjustment_factor_token=adjustment_factor_token,
         availability_state=availability_state,
         source_available_at_utc=source_available_at_utc,
+        availability_evidence_ref=availability_evidence_ref,
         parser_version=snapshot.parser_version,
         payload_sha256=snapshot.raw_payload_sha256,
     )
@@ -218,6 +229,9 @@ def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
     if first.page_index != 0 or first.cursor_in is not None:
         raise ValueError("snapshot chain must begin at page 0 without an input cursor")
     seen: set[str] = set()
+    seen_cursors: set[str] = set()
+    seen_payloads: set[str] = set()
+    previous_retrieved_at: datetime | None = None
     for index, item in enumerate(pages):
         if item.snapshot_id in seen:
             raise ValueError("duplicate snapshot_id")
@@ -227,11 +241,22 @@ def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
             raise ValueError("snapshot chain mixes distinct retrieval requests or parsers")
         if item.page_index != index:
             raise ValueError("snapshot chain has a missing or duplicate page index")
+        retrieved_at = datetime.fromisoformat(item.retrieved_at_utc.replace("Z", "+00:00"))
+        if previous_retrieved_at is not None and retrieved_at < previous_retrieved_at:
+            raise ValueError("snapshot retrieval times move backwards")
+        previous_retrieved_at = retrieved_at
+        if item.cursor_out is not None:
+            if item.cursor_out in seen_cursors:
+                raise ValueError("snapshot chain reuses a pagination cursor")
+            seen_cursors.add(item.cursor_out)
         if index < len(pages) - 1:
             if item.cursor_out is None or pages[index + 1].cursor_in != item.cursor_out:
                 raise ValueError("snapshot pagination cursor lineage is broken")
         elif item.cursor_out is not None:
             raise ValueError("snapshot chain is incomplete: final page has a next cursor")
+        if item.raw_payload_sha256 in seen_payloads:
+            raise ValueError("snapshot chain contains duplicate payloads")
+        seen_payloads.add(item.raw_payload_sha256)
     return True
 
 
@@ -256,6 +281,13 @@ def strict_as_of_observations(
         by_id[snapshot.snapshot_id] = snapshot
     selected: list[EventObservation] = []
     excluded: list[dict[str, Any]] = []
+    try:
+        pagination_complete = validate_snapshot_chain(snapshots) and all(
+            datetime.fromisoformat(item.retrieved_at_utc.replace("Z", "+00:00")) <= cutoff
+            for item in snapshots
+        )
+    except ValueError:
+        pagination_complete = False
     for index, item in enumerate(observations):
         if not isinstance(item, EventObservation):
             raise ValueError(f"observation[{index}] must be an EventObservation")
@@ -264,8 +296,17 @@ def strict_as_of_observations(
             raise ValueError(f"observation[{index}] references an unknown snapshot")
         if item.payload_sha256 != snapshot.raw_payload_sha256 or item.parser_version != snapshot.parser_version:
             raise ValueError(f"observation[{index}] provenance does not match its snapshot")
-        if datetime.fromisoformat(snapshot.retrieved_at_utc.replace("Z", "+00:00")) > cutoff:
+        retrieved_at = datetime.fromisoformat(snapshot.retrieved_at_utc.replace("Z", "+00:00"))
+        available_at = (
+            datetime.fromisoformat(item.source_available_at_utc.replace("Z", "+00:00"))
+            if item.source_available_at_utc is not None else None
+        )
+        if retrieved_at > cutoff:
             reason = "retrieved_after_cutoff"
+        elif not pagination_complete:
+            reason = "pagination_incomplete"
+        elif item.availability_state == "known" and available_at > retrieved_at:
+            raise ValueError(f"observation[{index}] source availability is later than retrieval")
         elif item.effective_date > as_of_date:
             reason = "effective_after_cutoff"
         elif item.availability_state != "known":
@@ -276,13 +317,6 @@ def strict_as_of_observations(
             selected.append(item)
             continue
         excluded.append({"record_ordinal": item.record_ordinal, "reason": reason})
-    try:
-        pagination_complete = validate_snapshot_chain(snapshots) and all(
-            datetime.fromisoformat(item.retrieved_at_utc.replace("Z", "+00:00")) <= cutoff
-            for item in snapshots
-        )
-    except ValueError:
-        pagination_complete = False
     return {
         "observations": [asdict(item) for item in selected],
         "excluded": excluded,
