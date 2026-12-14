@@ -136,15 +136,24 @@ def reconstruct_point_in_time_ohlcv(
         if any(value is None for value in raw_values) or raw_volume is None:
             raise ValueError(f"{code} {day.isoformat()} has incomplete raw OHLCV")
 
-        prices = {
-            name: _round_half_up_tenth(_fraction(record[name], name, positive=True) * price_cum)
+        raw_prices = {
+            name: _fraction(record[name], name, positive=True)
             for name in _PRICE_FIELDS
         }
-        volume = _round_half_up_tenth(
-            _fraction(raw_volume, "Volume") / volume_cum
-        )
-        if volume < 0:
+        if (
+            raw_prices["High"] < raw_prices["Low"]
+            or not raw_prices["Low"] <= raw_prices["Open"] <= raw_prices["High"]
+            or not raw_prices["Low"] <= raw_prices["Close"] <= raw_prices["High"]
+        ):
+            raise ValueError(f"{code} {day.isoformat()} has inconsistent OHLC")
+        raw_volume_fraction = _fraction(raw_volume, "Volume")
+        if raw_volume_fraction < 0:
             raise ValueError(f"{code} {day.isoformat()} has negative Volume")
+        prices = {
+            name: _round_half_up_tenth(value * price_cum)
+            for name, value in raw_prices.items()
+        }
+        volume = _round_half_up_tenth(raw_volume_fraction / volume_cum)
         row = {
             "Date": day.isoformat(),
             "Code": code,
