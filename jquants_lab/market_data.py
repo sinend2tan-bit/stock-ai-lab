@@ -99,8 +99,11 @@ def _resolve_exact_adjustment_factor(
             rounded_exact = float(exact)
         except (OverflowError, ValueError):
             rounded_exact = math.inf
-        consistent = math.isfinite(factor_raw) and math.isfinite(rounded_exact) and (
-            factor_raw == rounded_exact
+        consistent = (
+            math.isfinite(factor_raw)
+            and math.isfinite(rounded_exact)
+            and rounded_exact > 0.0
+            and factor_raw == rounded_exact
         )
     else:
         try:
