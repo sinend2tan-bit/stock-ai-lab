@@ -395,3 +395,15 @@ def test_adjustment_factor_exact_accepts_validated_integer_and_decimal_string(fa
 
     assert event["AdjustmentFactorExact"] == expected
     assert row["AdjustmentFactorExact"] == expected
+
+
+def test_canonical_exact_factor_rejects_float_underflow_to_zero():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.0
+    record["AdjustmentFactorExact"] = "1e-10000"
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        normalize_daily_bars([record])
