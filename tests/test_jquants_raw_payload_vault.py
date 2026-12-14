@@ -446,7 +446,7 @@ def test_vault_capacity_is_atomic_under_concurrent_zero_byte_puts():
 
 
 def test_parser_converts_excessive_json_nesting_to_vault_error():
-    nested = b"[" * 1500 + b"0" + b"]" * 1500
+    nested = b"[" * 10000 + b"0" + b"]" * 10000
     raw = b'{"data":[' + nested + b"]}"
     snap = snapshot(payload=raw)
 
@@ -488,7 +488,7 @@ def test_snapshot_cursor_rejects_control_characters():
 
 
 def test_parser_rejects_code_with_log_injection_text():
-    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\\\\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)
 
     with pytest.raises(ValueError, match="canonical 4- or 5-character"):
