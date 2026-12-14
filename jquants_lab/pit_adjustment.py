@@ -106,6 +106,9 @@ def reconstruct_point_in_time_ohlcv(
             )
         factor = _fraction(raw_factor, f"record[{index}].AdjustmentFactor", positive=True)
 
+        if "ExRightsType" in record and "ExRT" in record:
+            if record["ExRightsType"] != record["ExRT"]:
+                raise ValueError(f"record[{index}] has conflicting ExRightsType/ExRT")
         event_type = record.get("ExRightsType", record.get("ExRT"))
         if event_type is not None and (
             not isinstance(event_type, str) or event_type not in _EVENT_TYPES
