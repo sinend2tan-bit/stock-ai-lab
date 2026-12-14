@@ -9,6 +9,7 @@ from jquants_lab.raw_payload_vault import (
     RawPayloadVaultError,
     derive_event_observation,
     verify_event_observation_payload_binding,
+    strict_as_of_observations_from_vault,
 )
 
 
@@ -164,3 +165,65 @@ def test_parser_rejects_duplicate_json_keys():
 
     with pytest.raises(RawPayloadVaultError, match="duplicate JSON"):
         derive_event_observation(snap, raw, record_ordinal=0)
+
+
+
+def test_strict_as_of_from_vault_requires_readback_and_selects_parsed_record():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(
+        snap,
+        vault.read_back(snap),
+        record_ordinal=0,
+        availability_state="known",
+        source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/dated-fixture",
+    )
+
+    result = strict_as_of_observations_from_vault(
+        [observation],
+        [snap],
+        vault,
+        as_of_utc="2024-01-15T00:00:00Z",
+        as_of_date="2024-01-15",
+    )
+
+    assert len(result["observations"]) == 1
+    assert result["observations"][0]["adjustment_factor_token"] == "0.5"
+    assert result["pagination_complete"] is True
+
+
+def test_strict_as_of_from_vault_rejects_forged_observation_fields():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    valid = derive_event_observation(snap, raw, record_ordinal=0)
+    forged = replace(valid, code="9999")
+
+    with pytest.raises(RawPayloadVaultError, match="do not match"):
+        strict_as_of_observations_from_vault(
+            [forged],
+            [snap],
+            vault,
+            as_of_utc="2024-01-15T00:00:00Z",
+            as_of_date="2024-01-15",
+        )
+
+
+def test_strict_as_of_from_vault_fails_closed_when_page_bytes_are_missing():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="not present"):
+        strict_as_of_observations_from_vault(
+            [observation],
+            [snap],
+            vault,
+            as_of_utc="2024-01-15T00:00:00Z",
+            as_of_date="2024-01-15",
+        )
