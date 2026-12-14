@@ -67,11 +67,13 @@ def test_event_observations_preserve_exact_factor_and_same_day_duplicates():
         snapshot=snap, record_ordinal=4, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.1234567890123456789",
         availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     two = create_event_observation(
         snapshot=snap, record_ordinal=5, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
         availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     assert one.record_ordinal != two.record_ordinal
     assert one.adjustment_factor_token == "0.1234567890123456789"
@@ -84,18 +86,21 @@ def test_strict_as_of_excludes_unknown_and_future_source_availability():
         snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
         availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     unknown = create_event_observation(
         snapshot=snap, record_ordinal=1, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
     )
-    future = create_event_observation(
-        snapshot=snap, record_ordinal=2, code="7203", effective_date="2024-01-10",
-        ex_rights_type="1", adjustment_factor_token="0.5",
-        availability_state="known", source_available_at_utc="2024-02-01T00:00:00Z",
-    )
+    with pytest.raises(ValueError, match="later than retrieval"):
+        create_event_observation(
+            snapshot=snap, record_ordinal=2, code="7203", effective_date="2024-01-10",
+            ex_rights_type="1", adjustment_factor_token="0.5",
+            availability_state="known", source_available_at_utc="2024-02-01T00:00:00Z",
+            availability_evidence_ref="synthetic://availability-proof/future",
+        )
     result = strict_as_of_observations(
-        [known, unknown, future], [snap],
+        [known, unknown], [snap],
         as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
     )
     assert [row["record_ordinal"] for row in result["observations"]] == [0]
@@ -112,6 +117,7 @@ def test_strict_as_of_excludes_late_retrieval_and_future_effective_date():
         snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
         availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     result = strict_as_of_observations(
         [event], [snap], as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
@@ -127,6 +133,7 @@ def test_strict_as_of_excludes_effective_date_after_cutoff():
         snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-16",
         ex_rights_type="1", adjustment_factor_token="0.5",
         availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     result = strict_as_of_observations(
         [event], [snap], as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
@@ -178,6 +185,7 @@ def test_strict_as_of_rejects_observation_with_mismatched_snapshot_provenance():
         snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
         ex_rights_type="1", adjustment_factor_token="0.5",
         availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
     )
     forged = replace(event, payload_sha256="0" * 64)
     with pytest.raises(ValueError, match="provenance does not match"):
@@ -194,3 +202,66 @@ def test_strict_as_of_rejects_inconsistent_utc_date_and_date_cutoff():
             [], [snap], as_of_utc="2024-01-15T23:00:00Z",
             as_of_date="2024-01-16",
         )
+
+
+def test_known_availability_requires_evidence_reference():
+    snap = snapshot("s0", 0, None, None, b"{}")
+    with pytest.raises(ValueError, match="availability_evidence_ref"):
+        create_event_observation(
+            snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+            ex_rights_type="1", adjustment_factor_token="0.5",
+            availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        )
+
+
+def test_strict_as_of_rejects_forged_availability_after_retrieval():
+    from dataclasses import replace
+    snap = snapshot("s0", 0, None, None, b"{}")
+    event = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
+    )
+    forged = replace(event, source_available_at_utc="2024-01-03T00:00:00Z")
+    with pytest.raises(ValueError, match="later than retrieval"):
+        strict_as_of_observations(
+            [forged], [snap], as_of_utc="2024-01-15T00:00:00Z",
+            as_of_date="2024-01-15",
+        )
+
+
+def test_strict_as_of_fails_closed_when_pagination_chain_is_incomplete():
+    snap = snapshot("s0", 0, None, "cursor-1", b'{"pagination_key":"cursor-1"}')
+    event = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+        availability_evidence_ref="synthetic://availability-proof/1",
+    )
+    result = strict_as_of_observations(
+        [event], [snap], as_of_utc="2024-01-15T00:00:00Z",
+        as_of_date="2024-01-15",
+    )
+    assert result["observations"] == []
+    assert result["excluded"][0]["reason"] == "pagination_incomplete"
+    assert result["pagination_complete"] is False
+
+
+def test_snapshot_chain_rejects_reused_cursor_and_duplicate_payload():
+    first = snapshot("s0", 0, None, "cursor-1", b'{"page":0}')
+    reused = snapshot("s1", 1, "cursor-1", "cursor-1", b'{"page":1}')
+    last = snapshot("s2", 2, "cursor-1", None, b'{"page":2}')
+    with pytest.raises(ValueError, match="reuses a pagination cursor"):
+        validate_snapshot_chain([first, reused, last])
+
+    duplicate = snapshot("s1", 1, "cursor-1", None, b'{"page":0}')
+    with pytest.raises(ValueError, match="duplicate adjacent payloads"):
+        validate_snapshot_chain([first, duplicate])
+
+
+def test_snapshot_chain_rejects_retrieval_time_reversal():
+    first = snapshot("s0", 0, None, "cursor-1", b'{"page":0}', retrieved="2024-01-02T00:02:00Z")
+    second = snapshot("s1", 1, "cursor-1", None, b'{"page":1}', retrieved="2024-01-02T00:01:00Z")
+    with pytest.raises(ValueError, match="retrieval times move backwards"):
+        validate_snapshot_chain([first, second])
