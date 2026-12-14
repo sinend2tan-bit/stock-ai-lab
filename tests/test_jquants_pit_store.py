@@ -102,7 +102,7 @@ def test_strict_as_of_excludes_unknown_and_future_source_availability():
     assert [row["reason"] for row in result["excluded"]] == [
         "source_availability_unknown", "source_available_after_cutoff"
     ]
-    assert result["coverage_complete"] is True
+    assert result["pagination_complete"] is True
     assert "provider-level" in result["coverage_note"]
 
 
@@ -118,7 +118,7 @@ def test_strict_as_of_excludes_late_retrieval_and_future_effective_date():
     )
     assert result["observations"] == []
     assert result["excluded"][0]["reason"] == "retrieved_after_cutoff"
-    assert result["coverage_complete"] is False
+    assert result["pagination_complete"] is False
 
 
 def test_strict_as_of_excludes_effective_date_after_cutoff():
@@ -133,3 +133,28 @@ def test_strict_as_of_excludes_effective_date_after_cutoff():
     )
     assert result["observations"] == []
     assert result["excluded"][0]["reason"] == "effective_after_cutoff"
+
+
+@pytest.mark.parametrize("factor", ["NaN", "Infinity", "0", "-0.5", "not-a-number"])
+def test_event_observation_rejects_invalid_factor_tokens(factor):
+    snap = snapshot("s0", 0, None, None, b"{}")
+    with pytest.raises(ValueError, match="positive finite decimal"):
+        create_event_observation(
+            snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+            ex_rights_type="1", adjustment_factor_token=factor,
+        )
+
+
+def test_snapshot_rejects_endpoint_query_and_fingerprint_tampering():
+    with pytest.raises(ValueError, match="query strings"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars?token=secret", request_params={},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+    from dataclasses import replace
+    item = snapshot("s0", 0, None, None, b"{}")
+    with pytest.raises(ValueError, match="request_fingerprint"):
+        replace(item, request_fingerprint="0" * 64)
