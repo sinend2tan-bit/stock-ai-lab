@@ -100,6 +100,11 @@ class InMemoryRawPayloadStore:
 
     @staticmethod
     def _parser_key(parser_identity: ParserIdentity) -> tuple[str, str, str]:
+        # Revalidate every use: frozen dataclasses can still be mutated through
+        # object.__setattr__, so constructor-time validation alone is insufficient.
+        if type(parser_identity) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        parser_identity.__post_init__()
         return (
             parser_identity.parser_name,
             parser_identity.schema_version,
