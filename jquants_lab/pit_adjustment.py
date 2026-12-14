@@ -117,7 +117,7 @@ def reconstruct_point_in_time_ohlcv(
 
         raw_aliases = [record[name] for name in ("AdjustmentFactor", "AdjFactor")
                        if name in record and record[name] is not None]
-        if len(raw_aliases) == 2:
+        if "AdjustmentFactorExact" not in record and len(raw_aliases) == 2:
             if isinstance(raw_aliases[0], float) or isinstance(raw_aliases[1], float):
                 if raw_aliases[0] is not raw_aliases[1] and raw_aliases[0] != raw_aliases[1]:
                     raise ValueError(f"record[{index}] has conflicting adjustment factors")
