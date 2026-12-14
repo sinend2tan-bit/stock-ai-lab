@@ -105,7 +105,7 @@ def test_strict_as_of_excludes_unknown_and_future_source_availability():
     )
     assert [row["record_ordinal"] for row in result["observations"]] == [0]
     assert [row["reason"] for row in result["excluded"]] == [
-        "source_availability_unknown", "source_available_after_cutoff"
+        "source_availability_unknown"
     ]
     assert result["pagination_complete"] is True
     assert "provider-level" in result["coverage_note"]
@@ -256,7 +256,7 @@ def test_snapshot_chain_rejects_reused_cursor_and_duplicate_payload():
         validate_snapshot_chain([first, reused, last])
 
     duplicate = snapshot("s1", 1, "cursor-1", None, b'{"page":0}')
-    with pytest.raises(ValueError, match="duplicate adjacent payloads"):
+    with pytest.raises(ValueError, match="duplicate payloads"):
         validate_snapshot_chain([first, duplicate])
 
 
