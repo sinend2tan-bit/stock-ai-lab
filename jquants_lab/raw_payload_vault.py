@@ -18,6 +18,10 @@ from .pit_store import (
 )
 
 
+class _JsonNumberToken(str):
+    """A JSON numeric token preserved verbatim, distinct from a JSON string."""
+
+
 class RawPayloadVaultError(ValueError):
     """Raw payload bytes cannot be safely bound to the requested snapshot."""
 
@@ -94,8 +98,8 @@ def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) ->
     try:
         root = json.loads(
             raw_payload.decode("utf-8"),
-            parse_float=str,
-            parse_int=str,
+            parse_float=_JsonNumberToken,
+            parse_int=_JsonNumberToken,
             object_pairs_hook=unique_object,
         )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -145,16 +149,18 @@ def derive_event_observation(
     effective_date = record.get("Date")
     ex_rights_type = record.get("ExRT")
     factor = record.get("AdjFactor")
-    if not all(isinstance(value, str) and value for value in
-               (code, effective_date, ex_rights_type, factor)):
-        raise RawPayloadVaultError("payload record lacks required Code/Date/ExRT/AdjFactor values")
+    if not all(type(value) is str and value for value in
+               (code, effective_date, ex_rights_type)):
+        raise RawPayloadVaultError("payload record lacks string Code/Date/ExRT values")
+    if not isinstance(factor, _JsonNumberToken) or not factor:
+        raise RawPayloadVaultError("payload AdjFactor must be a JSON numeric token")
     return create_event_observation(
         snapshot=snapshot,
         record_ordinal=record_ordinal,
         code=code,
         effective_date=effective_date,
         ex_rights_type=ex_rights_type,
-        adjustment_factor_token=factor,
+        adjustment_factor_token=str(factor),
         availability_state=availability_state,
         source_available_at_utc=source_available_at_utc,
         availability_evidence_ref=availability_evidence_ref,
