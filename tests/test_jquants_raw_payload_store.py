@@ -92,6 +92,26 @@ def test_read_rejects_parser_identity_mutated_after_receipt_issue():
     with pytest.raises(ValueError, match="receipt"):
         target.read(ref)
 
+def test_read_rejects_mutated_parser_identity_with_string_subclass():
+    class ForgedString(str):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash(PARSER.parser_name)
+
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    target = store(identity)
+    ref = target.put(b'{"identity":"strict"}', parser_identity=identity)
+    object.__setattr__(identity, "parser_name", ForgedString("forged"))
+
+    with pytest.raises(ValueError, match="parser_name"):
+        target.read(ref)
+
 
 @pytest.mark.parametrize("raw", [bytearray(b"abc"), "text", None])
 def test_put_rejects_non_bytes_payload(raw):
