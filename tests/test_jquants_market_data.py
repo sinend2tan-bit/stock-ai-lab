@@ -164,7 +164,7 @@ def test_extract_adjustment_events_preserves_no_trade_event_rows():
     events = extract_adjustment_events(rows)
     assert events == [{
         "Date": "2024-01-10", "Code": "7203",
-        "AdjustmentFactor": 0.5, "ExRightsType": "3",
+        "AdjustmentFactor": 0.5, "AdjustmentFactorExact": "0.5", "ExRightsType": "3",
     }]
     # Normal bar output still excludes the no-trade OHLCV row, but calling
     # the normalizer alone must not silently lose the event: it stops unless
