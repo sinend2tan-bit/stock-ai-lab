@@ -128,3 +128,38 @@ def test_duplicate_code_date_and_rows_after_as_of_are_rejected():
         reconstruct_point_in_time_ohlcv([record, dict(record)], as_of_date="2024-01-10")
     with pytest.raises(ValueError, match="later than as_of_date"):
         reconstruct_point_in_time_ohlcv([bar("2024-01-11")], as_of_date="2024-01-10")
+
+
+def test_event_factors_are_isolated_by_security_code():
+    first = bar("2024-01-10", close="100", volume="1000")
+    second = dict(first, Code="6758")
+    event = bar("2024-01-11", close="50", volume="2000", factor="0.5", event="1")
+    rows = reconstruct_point_in_time_ohlcv(
+        [first, second, event], as_of_date="2024-01-11"
+    )
+    by_code = {(row["Code"], row["Date"]): row for row in rows}
+    assert by_code[("7203", "2024-01-10")]["PITClose"] == 50.0
+    assert by_code[("6758", "2024-01-10")]["PITClose"] == 100.0
+
+
+def test_invalid_event_alias_and_non_exact_float_factor_fail_closed():
+    record = bar("2024-01-11", factor="0.5", event="1")
+    record["ExRightsType"] = "2"
+    with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
+
+    record = bar("2024-01-11", factor="0.5", event="1")
+    record["AdjFactor"] = 0.5
+    with pytest.raises(ValueError, match="exact Decimal/string"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
+
+
+def test_invalid_ohlc_and_negative_volume_fail_closed():
+    bad_ohlc = bar("2024-01-10", close="100")
+    bad_ohlc["High"] = "90"
+    with pytest.raises(ValueError, match="inconsistent OHLC"):
+        reconstruct_point_in_time_ohlcv([bad_ohlc], as_of_date="2024-01-10")
+
+    bad_volume = bar("2024-01-10", close="100", volume="-1")
+    with pytest.raises(ValueError, match="negative Volume"):
+        reconstruct_point_in_time_ohlcv([bad_volume], as_of_date="2024-01-10")
