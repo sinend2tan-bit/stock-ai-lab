@@ -262,6 +262,7 @@ def test_classification_metrics_preserves_single_float_label_mapping_key():
     assert list(metrics["per_label"]) == [1.0]
     assert metrics["per_label"][1.0]["support"] == 2
 
+
 def test_classification_metrics_rejects_non_finite_decimal_labels():
     from decimal import Decimal
 
