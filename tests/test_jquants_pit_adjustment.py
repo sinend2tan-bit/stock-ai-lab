@@ -245,3 +245,37 @@ def test_linear_suffix_precomputation_handles_long_single_security_history():
     assert len(rows) == 900
     assert rows[0]["PITPriceCumFactor"] != "1/1"
     assert rows[-1]["PITPriceCumFactor"] == "1/1"
+
+
+def test_float_exact_factor_is_rejected():
+    record = bar("2024-01-11", factor="0.5", event="1")
+    record["AdjustmentFactorExact"] = 0.5
+    with pytest.raises(ValueError, match="AdjustmentFactorExact.*not float"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
+
+
+@pytest.mark.parametrize("alias", [999.0, float("nan"), float("inf"), -0.5, 0.0])
+def test_float_alias_contradicting_exact_factor_fails_closed(alias):
+    record = bar("2024-01-11", factor="0.5", event="1")
+    record["AdjustmentFactorExact"] = "0.5"
+    record["AdjustmentFactor"] = alias
+    with pytest.raises(ValueError, match="conflicting exact and AdjustmentFactor"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
+
+
+def test_float_and_decimal_alias_order_does_not_change_result():
+    float_first = bar("2024-01-11", factor="0.5", event="1")
+    float_first["AdjustmentFactor"] = 0.5
+    decimal_first = bar("2024-01-11", factor="0.5", event="1")
+    decimal_first["AdjustmentFactor"] = Decimal("0.5")
+    decimal_first["AdjFactor"] = 0.5
+    for record in (float_first, decimal_first):
+        rows = reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
+        assert rows[0]["PITClose"] == 100.0
+
+
+def test_float_alias_contradicting_decimal_alias_fails_closed():
+    record = bar("2024-01-11", factor="0.5", event="1")
+    record["AdjustmentFactor"] = 999.0
+    with pytest.raises(ValueError, match="conflicting AdjFactor|conflicting AdjustmentFactor"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-11")
