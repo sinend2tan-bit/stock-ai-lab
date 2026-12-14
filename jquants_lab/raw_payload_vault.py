@@ -20,13 +20,15 @@ class RawPayloadVaultError(ValueError):
 class InMemoryRawPayloadVault:
     """Process-local, write-once store for exact raw response bytes.
 
-    The vault retains immutable bytes objects keyed by snapshot ID.
-    read_back verifies the retained byte count and digest again before
-    returning the exact bytes. Process exit destroys all contents.
+    The vault retains immutable bytes and the exact frozen snapshot metadata
+    keyed by snapshot ID. read_back verifies metadata identity, byte count,
+    and digest again before returning the exact bytes. Process exit destroys
+    all contents.
     """
 
     def __init__(self) -> None:
         self._payloads: dict[str, bytes] = {}
+        self._snapshots: dict[str, RetrievalSnapshot] = {}
 
     @staticmethod
     def _require_snapshot(snapshot: RetrievalSnapshot) -> None:
@@ -46,15 +48,18 @@ class InMemoryRawPayloadVault:
         if snapshot.snapshot_id in self._payloads:
             raise RawPayloadVaultError("snapshot payload is write-once and already exists")
         self._payloads[snapshot.snapshot_id] = raw_payload
+        self._snapshots[snapshot.snapshot_id] = snapshot
         return digest
 
     def read_back(self, snapshot: RetrievalSnapshot) -> bytes:
-        """Return exact stored bytes only after rechecking snapshot metadata."""
+        """Return exact stored bytes only after rechecking snapshot identity."""
         self._require_snapshot(snapshot)
-        try:
-            raw_payload = self._payloads[snapshot.snapshot_id]
-        except KeyError:
-            raise RawPayloadVaultError("raw payload is not present in this process") from None
+        stored_snapshot = self._snapshots.get(snapshot.snapshot_id)
+        if stored_snapshot is None:
+            raise RawPayloadVaultError("raw payload is not present in this process")
+        if snapshot != stored_snapshot:
+            raise RawPayloadVaultError("snapshot metadata does not match stored snapshot identity")
+        raw_payload = self._payloads[snapshot.snapshot_id]
         if len(raw_payload) != snapshot.raw_payload_bytes:
             raise RawPayloadVaultError("stored raw payload byte count no longer matches snapshot")
         digest = hashlib.sha256(raw_payload).hexdigest()
