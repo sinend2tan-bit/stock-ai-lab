@@ -288,3 +288,11 @@ def test_classification_metrics_accepts_finite_decimal_label():
     assert metrics["balanced_accuracy"] == 1.0
     assert metrics["per_label"][label]["support"] == 2
 
+
+def test_classification_metrics_accepts_huge_finite_real_labels():
+    from fractions import Fraction
+
+    for label in (10**400, Fraction(10**400, 1)):
+        metrics = classification_metrics([label, label], [label, label], labels=(label,))
+        assert metrics["balanced_accuracy"] == 1.0
+        assert metrics["per_label"][label]["support"] == 2

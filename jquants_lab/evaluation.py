@@ -192,8 +192,15 @@ def _validate_label(value: Any, field: str) -> None:
         raise ValueError(f"{field} must not contain bool labels")
     if isinstance(value, Decimal) and not value.is_finite():
         raise ValueError(f"{field} must not contain non-finite labels")
-    if isinstance(value, Real) and not math.isfinite(value):
-        raise ValueError(f"{field} must not contain non-finite labels")
+    if isinstance(value, Real):
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            # int/Fraction等の有限な巨大値はfloat変換で溢れるだけであり、
+            # 非有限ではないため受理する（PR #84の回帰修正）。
+            finite = True
+        if not finite:
+            raise ValueError(f"{field} must not contain non-finite labels")
     try:
         hash(value)
     except TypeError as exc:
