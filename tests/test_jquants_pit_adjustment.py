@@ -1,5 +1,6 @@
 """Synthetic-only tests for point-in-time J-Quants adjustment reconstruction."""
 import sys
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -111,12 +112,40 @@ def test_exact_decimal_factor_is_used_not_float_compatibility_value():
     assert rows[1]["PITPriceCumFactor"] == "1/1"
 
 
-@pytest.mark.parametrize("bad", [None, Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1")])
+def test_exact_decimal_must_agree_with_any_decimal_source_alias():
+    event = bar("2024-01-11", close="8", factor="0.5", event="1")
+    event["AdjustmentFactorExact"] = "0.5000000000000000001"
+    with pytest.raises(ValueError, match="conflicting exact and AdjFactor"):
+        reconstruct_point_in_time_ohlcv([event], as_of_date="2024-01-11")
+
+    event["AdjFactor"] = 0.5
+    # Float is the explicitly documented lossy compatibility field; exact
+    # source string remains authoritative and is not compared to this float.
+    assert reconstruct_point_in_time_ohlcv(
+        [event], as_of_date="2024-01-11"
+    )[0]["PITClose"] == 8.0
+
+
+@pytest.mark.parametrize("bad", [
+    None, Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1"),
+    Decimal("1e1000000"), Decimal("1e-1000000"),
+    Decimal("12345678901234567890123456789012345678901234567890123456789012345"),
+])
 def test_invalid_adjustment_factors_fail_closed(bad):
     record = bar("2024-01-10")
     record["AdjFactor"] = bad
     with pytest.raises(ValueError, match="AdjustmentFactor"):
         reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-10")
+
+
+def test_cumulative_factor_size_is_bounded():
+    records = [
+        bar("2024-01-10", factor="1e60", event="1"),
+        bar("2024-01-11", factor="1e60", event="1"),
+        bar("2024-01-12", factor="1e60", event="1"),
+    ]
+    with pytest.raises(ValueError, match="cumulative factor exceeds"):
+        reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-12")
 
 
 def test_non_unit_factor_requires_valid_event_type():
@@ -145,6 +174,20 @@ def test_event_factors_are_isolated_by_security_code():
     assert by_code[("6758", "2024-01-10")]["PITClose"] == 100.0
 
 
+def test_unsorted_multi_security_history_matches_expected_suffix_products():
+    first = bar("2024-01-10", close="100", volume="1000")
+    split = bar("2024-01-12", close="50", volume="2000", factor="0.5", event="1")
+    middle = bar("2024-01-11", close="90", volume="1100")
+    other = dict(first, Code="6758")
+    rows = reconstruct_point_in_time_ohlcv(
+        [split, other, middle, first], as_of_date="2024-01-12"
+    )
+    by_key = {(row["Code"], row["Date"]): row for row in rows}
+    assert by_key[("7203", "2024-01-10")]["PITClose"] == 50.0
+    assert by_key[("7203", "2024-01-11")]["PITClose"] == 45.0
+    assert by_key[("6758", "2024-01-10")]["PITClose"] == 100.0
+
+
 def test_invalid_event_alias_and_non_exact_float_factor_fail_closed():
     record = bar("2024-01-11", factor="0.5", event="1")
     record["ExRightsType"] = "2"
@@ -166,3 +209,17 @@ def test_invalid_ohlc_and_negative_volume_fail_closed():
     bad_volume = bar("2024-01-10", close="100", volume="-1")
     with pytest.raises(ValueError, match="negative Volume"):
         reconstruct_point_in_time_ohlcv([bad_volume], as_of_date="2024-01-10")
+
+
+def test_linear_suffix_precomputation_handles_long_single_security_history():
+    start = date(2020, 1, 1)
+    records = []
+    for offset in range(900):
+        day = (start + timedelta(days=offset)).isoformat()
+        records.append(bar(day, factor="0.999", event="1"))
+    rows = reconstruct_point_in_time_ohlcv(
+        records, as_of_date=(start + timedelta(days=899)).isoformat()
+    )
+    assert len(rows) == 900
+    assert rows[0]["PITPriceCumFactor"] != "1/1"
+    assert rows[-1]["PITPriceCumFactor"] == "1/1"
