@@ -256,3 +256,21 @@ def test_content_address_collision_never_overwrites_existing_object(monkeypatch)
     with pytest.raises(ValueError, match="overwrite refused"):
         target.put(b"different payload", parser_identity=PARSER)
     assert target._objects[first.sha256] == b"first payload"
+
+
+
+def test_purge_then_reput_same_content_issues_fresh_valid_receipt():
+    raw = b'{"same":"payload"}'
+    target = store(max_payload_bytes=len(raw), max_total_bytes=len(raw))
+    original = target.put(raw, parser_identity=PARSER)
+    original_token = original._receipt_token
+
+    assert target.purge(original) is True
+    with pytest.raises(ValueError, match="revoked"):
+        target.read(original)
+
+    replacement = target.put(raw, parser_identity=PARSER)
+    assert replacement._receipt_token is not original_token
+    assert len(target._receipts) == 1
+    assert len(target._receipt_tokens_by_key) == 1
+    assert target.read(replacement) == raw
