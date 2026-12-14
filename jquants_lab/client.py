@@ -222,6 +222,20 @@ def _canonical_value(value: Any) -> Any:
     """
     if value is None or isinstance(value, (bool, str)):
         return [type(value).__name__, value]
+    if isinstance(value, Decimal):
+        # Decimal scale is representational: 1.0 and 1.00 are the same
+        # numeric payload for duplicate detection, while Decimal stays
+        # distinct from float, int, and str.
+        if not value.is_finite():
+            return ["decimal_nonfinite", str(value)]
+        sign, digits, exponent = value.as_tuple()
+        digits = list(digits)
+        if not any(digits):
+            return ["decimal", 0, [0], 0]
+        while digits and digits[-1] == 0:
+            digits.pop()
+            exponent += 1
+        return ["decimal", sign, digits, exponent]
     if isinstance(value, int):
         return ["int", value]
     if isinstance(value, float):
