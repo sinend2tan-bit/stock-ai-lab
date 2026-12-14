@@ -163,8 +163,8 @@ class EventObservation:
             raise ValueError("observation must use the exact EventObservation type")
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
-        if re.fullmatch(r"[0-9]{4,5}", self.code) is None:
-            raise ValueError("code must be a canonical 4- or 5-digit J-Quants security code")
+        if re.fullmatch(r"[0-9A-Z]{4,5}", self.code) is None:
+            raise ValueError("code must be a canonical 4- or 5-character uppercase alphanumeric J-Quants security code")
         factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
         if len(factor_token) > 64:
             raise ValueError("adjustment_factor_token exceeds the 64-character safety limit")
