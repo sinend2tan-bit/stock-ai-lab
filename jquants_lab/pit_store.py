@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
@@ -21,6 +22,8 @@ _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
 def _text(value: Any, field: str) -> str:
     if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"{field} must be a non-empty trimmed string")
+    if any(ord(char) < 32 or ord(char) == 127 or ord(char) in (0x2028, 0x2029) for char in value):
+        raise ValueError(f"{field} must not contain control or line-separator characters")
     return value
 
 
@@ -80,10 +83,10 @@ class RetrievalSnapshot:
             _text(getattr(self, key), key)
         if type(self.page_index) is not int or self.page_index < 0:
             raise ValueError("page_index must be a non-negative integer")
-        if self.cursor_in is not None and (type(self.cursor_in) is not str or not self.cursor_in):
-            raise ValueError("cursor_in must be a non-empty string or None")
-        if self.cursor_out is not None and (type(self.cursor_out) is not str or not self.cursor_out):
-            raise ValueError("cursor_out must be a non-empty string or None")
+        if self.cursor_in is not None:
+            _text(self.cursor_in, "cursor_in")
+        if self.cursor_out is not None:
+            _text(self.cursor_out, "cursor_out")
         if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
             raise ValueError("endpoint must be a path without query strings or fragments")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
@@ -160,13 +163,22 @@ class EventObservation:
             raise ValueError("observation must use the exact EventObservation type")
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
+        if re.fullmatch(r"[0-9]{4,5}", self.code) is None:
+            raise ValueError("code must be a canonical 4- or 5-digit J-Quants security code")
         factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
+        if len(factor_token) > 64:
+            raise ValueError("adjustment_factor_token exceeds the 64-character safety limit")
         try:
             factor = Decimal(factor_token)
         except (InvalidOperation, ValueError) as exc:
             raise ValueError("adjustment_factor_token must be a positive finite decimal token") from exc
         if not factor.is_finite() or factor <= 0:
             raise ValueError("adjustment_factor_token must be a positive finite decimal token")
+        factor_tuple = factor.as_tuple()
+        if len(factor_tuple.digits) > 32 or not -32 <= factor_tuple.exponent <= 32:
+            raise ValueError("adjustment_factor_token exceeds bounded precision or exponent limits")
+        if not -32 <= factor.adjusted() <= 32:
+            raise ValueError("adjustment_factor_token magnitude exceeds the supported numeric range")
         _text(self.parser_version, "parser_version")
         if type(self.record_ordinal) is not int or self.record_ordinal < 0:
             raise ValueError("record_ordinal must be a non-negative integer")
