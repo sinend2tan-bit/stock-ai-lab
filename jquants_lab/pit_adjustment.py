@@ -12,6 +12,9 @@ from typing import Any, Mapping, Sequence
 
 _EVENT_TYPES = {"1", "2", "3"}
 _PRICE_FIELDS = ("Open", "High", "Low", "Close")
+_MAX_DECIMAL_DIGITS = 64
+_MAX_DECIMAL_EXPONENT = 64
+_MAX_CUMULATIVE_BITS = 16_384
 
 
 def _day(value: Any, field: str) -> date:
@@ -35,11 +38,24 @@ def _decimal(value: Any, field: str, *, positive: bool = False) -> Decimal:
         raise ValueError(f"{field} must be a finite decimal") from exc
     if not result.is_finite() or (positive and result <= 0):
         raise ValueError(f"{field} must be a finite {'positive ' if positive else ''}decimal")
+    sign, digits, exponent = result.as_tuple()
+    if len(digits) > _MAX_DECIMAL_DIGITS or abs(exponent) > _MAX_DECIMAL_EXPONENT:
+        raise ValueError(f"{field} exceeds the supported decimal precision/exponent limits")
+    if result != 0 and abs(result.adjusted()) > _MAX_DECIMAL_EXPONENT:
+        raise ValueError(f"{field} exceeds the supported decimal magnitude")
     return result
 
 
 def _fraction(value: Any, field: str, *, positive: bool = False) -> Fraction:
     return Fraction(_decimal(value, field, positive=positive))
+
+
+def _checked_product(left: Fraction, right: Fraction, field: str) -> Fraction:
+    product = left * right
+    if (product.numerator.bit_length() > _MAX_CUMULATIVE_BITS
+            or product.denominator.bit_length() > _MAX_CUMULATIVE_BITS):
+        raise ValueError(f"{field} cumulative factor exceeds the supported size limit")
+    return product
 
 
 def _round_half_up_tenth(value: Fraction) -> float:
@@ -92,14 +108,32 @@ def reconstruct_point_in_time_ohlcv(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
-        if "AdjustmentFactorExact" in record:
-            raw_factor = record["AdjustmentFactorExact"]
-        elif "AdjustmentFactor" in record and "AdjFactor" in record:
-            if record["AdjustmentFactor"] != record["AdjFactor"]:
+        raw_aliases = [record[name] for name in ("AdjustmentFactor", "AdjFactor")
+                       if name in record and record[name] is not None]
+        if len(raw_aliases) == 2:
+            if isinstance(raw_aliases[0], float) or isinstance(raw_aliases[1], float):
+                if raw_aliases[0] is not raw_aliases[1] and raw_aliases[0] != raw_aliases[1]:
+                    raise ValueError(f"record[{index}] has conflicting adjustment factors")
+            elif _decimal(raw_aliases[0], f"record[{index}].AdjustmentFactor") != _decimal(
+                raw_aliases[1], f"record[{index}].AdjFactor"
+            ):
                 raise ValueError(f"record[{index}] has conflicting adjustment factors")
-            raw_factor = record["AdjustmentFactor"]
+
+        if "AdjustmentFactorExact" in record:
+            exact_value = record["AdjustmentFactorExact"]
+            exact_decimal = _decimal(exact_value, f"record[{index}].AdjustmentFactorExact", positive=True)
+            for alias_name in ("AdjustmentFactor", "AdjFactor"):
+                alias = record.get(alias_name)
+                # A float is the documented compatibility representation and
+                # cannot be compared without reintroducing binary rounding.
+                if alias is not None and not isinstance(alias, float):
+                    if _decimal(alias, f"record[{index}].{alias_name}", positive=True) != exact_decimal:
+                        raise ValueError(f"record[{index}] has conflicting exact and {alias_name} factors")
+            raw_factor = exact_decimal
+        elif raw_aliases:
+            raw_factor = raw_aliases[0]
         else:
-            raw_factor = record.get("AdjustmentFactor", record.get("AdjFactor"))
+            raw_factor = None
         if isinstance(raw_factor, float):
             raise ValueError(
                 f"record[{index}].AdjustmentFactor must be exact Decimal/string, not float"
@@ -119,16 +153,29 @@ def reconstruct_point_in_time_ohlcv(
 
         rows.append((day, code, record, factor, event_type))
 
-    result: list[dict[str, Any]] = []
-    for day, code, record, _factor, _event_type in rows:
+    # Sort once and build strict-newer suffix products per security. Each
+    # event is multiplied once, rather than rescanning every input row for
+    # every target bar (the previous implementation was O(N^2)).
+    by_code: dict[str, list[tuple[date, str, Mapping[str, Any], Fraction, str | None]]] = {}
+    for row in rows:
+        by_code.setdefault(row[1], []).append(row)
+
+    cumulative_by_key: dict[tuple[str, str], tuple[Fraction, Fraction]] = {}
+    for code, code_rows in by_code.items():
+        code_rows.sort(key=lambda row: row[0])
         price_cum = Fraction(1, 1)
         volume_cum = Fraction(1, 1)
-        for event_day, event_code, _event_record, factor, event_type in rows:
-            if event_code == code and day < event_day <= as_of:
-                price_cum *= factor
-                if event_type != "3":
-                    volume_cum *= factor
+        for day, _, _, factor, event_type in reversed(code_rows):
+            # Capture before incorporating this day's event: only strictly
+            # newer event dates adjust the current target bar.
+            cumulative_by_key[(code, day.isoformat())] = (price_cum, volume_cum)
+            price_cum = _checked_product(price_cum, factor, "price")
+            if event_type != "3":
+                volume_cum = _checked_product(volume_cum, factor, "volume")
 
+    result: list[dict[str, Any]] = []
+    for day, code, record, _factor, _event_type in rows:
+        price_cum, volume_cum = cumulative_by_key[(code, day.isoformat())]
         raw_values = [record.get(name) for name in _PRICE_FIELDS]
         raw_volume = record.get("Volume")
         if all(value is None for value in raw_values) and raw_volume is None:
