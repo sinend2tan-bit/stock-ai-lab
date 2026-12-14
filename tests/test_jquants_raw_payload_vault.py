@@ -49,11 +49,11 @@ def test_vault_rejects_wrong_byte_count_before_storage():
 
 
 def test_vault_rejects_wrong_digest_before_storage():
-    snap = snapshot(payload=b'{"data":[]}')
+    snap = snapshot(payload=b'{"data":[1]}')
     vault = InMemoryRawPayloadVault()
 
     with pytest.raises(RawPayloadVaultError, match="SHA-256"):
-        vault.put(snap, b'{"data":[1]}')
+        vault.put(snap, b'{"data":[2]}')
 
 
 def test_vault_rejects_empty_or_mutable_payload_input():
