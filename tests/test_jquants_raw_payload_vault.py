@@ -491,7 +491,7 @@ def test_parser_rejects_code_with_log_injection_text():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)
 
-    with pytest.raises(ValueError, match="canonical 4- or 5-character"):
+    with pytest.raises(RawPayloadVaultError, match="canonical 4- or 5-character"):
         derive_event_observation(snap, raw, record_ordinal=0)
 
 
@@ -547,7 +547,7 @@ def test_parser_rejects_credential_like_availability_evidence_reference():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)
 
-    with pytest.raises(ValueError, match="credential-like"):
+    with pytest.raises(RawPayloadVaultError, match="credential-like"):
         derive_event_observation(
             snap,
             raw,
