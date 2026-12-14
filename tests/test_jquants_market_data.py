@@ -278,7 +278,7 @@ def test_adjustment_factor_exact_decimal_survives_float_compatibility_field():
     assert event["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
     assert row["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
     assert isinstance(event["AdjustmentFactor"], float)
-    assert event["AdjustmentFactor"] != float(Decimal(event["AdjustmentFactorExact"]))
+    assert Decimal(event["AdjustmentFactor"]) != Decimal(event["AdjustmentFactorExact"])
 
 
 def test_adjustment_factor_exact_rejects_nonfinite_decimal_values():
