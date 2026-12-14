@@ -126,6 +126,14 @@ def derive_event_observation(
     J-Quants daily OHLC uses Date, Code, ExRT and AdjFactor. Numeric JSON tokens
     are retained as strings during parsing to avoid binary-float conversion.
     """
+    if (
+        snapshot.source != "J-Quants"
+        or snapshot.api_version != "v2"
+        or snapshot.endpoint != "/v2/equities/bars/daily"
+    ):
+        raise RawPayloadVaultError(
+            "corporate-action parser only supports the J-Quants v2 daily OHLC endpoint"
+        )
     parsed = _decode_verified_payload(snapshot, raw_payload)
     records = parsed["records"]
     if type(record_ordinal) is not int or not 0 <= record_ordinal < len(records):
