@@ -73,6 +73,46 @@ def test_identical_put_is_idempotent_and_does_not_replace_object():
     assert target.read(first) == raw
     assert target.read(second) == raw
 
+def test_read_rejects_parser_identity_mutated_after_receipt_issue():
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    target = store(identity, OTHER_PARSER)
+    raw = b'{"identity":"bound"}'
+    ref = target.put(raw, parser_identity=identity)
+
+    # frozen=True prevents ordinary assignment, but object.__setattr__ can
+    # still mutate an instance. The receipt must bind the original primitive
+    # identity snapshot rather than retain this mutable object by reference.
+    object.__setattr__(identity, "schema_version", OTHER_PARSER.schema_version)
+    object.__setattr__(identity, "build_sha256", OTHER_PARSER.build_sha256)
+
+    with pytest.raises(ValueError, match="receipt"):
+        target.read(ref)
+
+
+def test_read_rejects_mutated_parser_identity_with_string_subclass():
+    class ForgedString(str):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash(PARSER.parser_name)
+
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    target = store(identity)
+    ref = target.put(b'{"identity":"strict"}', parser_identity=identity)
+    object.__setattr__(identity, "parser_name", ForgedString("forged"))
+
+    with pytest.raises(ValueError, match="parser_name"):
+        target.read(ref)
+
 
 @pytest.mark.parametrize("raw", [bytearray(b"abc"), "text", None])
 def test_put_rejects_non_bytes_payload(raw):
