@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
+from numbers import Real
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -188,7 +190,9 @@ def _label_key(value: Any) -> tuple[type, Any]:
 def _validate_label(value: Any, field: str) -> None:
     if isinstance(value, bool):
         raise ValueError(f"{field} must not contain bool labels")
-    if isinstance(value, float) and not math.isfinite(value):
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError(f"{field} must not contain non-finite labels")
+    if isinstance(value, Real) and not math.isfinite(value):
         raise ValueError(f"{field} must not contain non-finite labels")
     try:
         hash(value)
