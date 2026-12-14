@@ -22,8 +22,13 @@ OTHER_PARSER = ParserIdentity(
 )
 
 
-def store():
-    return InMemoryRawPayloadStore(supported_parsers=frozenset({PARSER}))
+def store(*parsers, max_payload_bytes=8 * 1024 * 1024, max_total_bytes=32 * 1024 * 1024):
+    supported = frozenset(parsers or (PARSER,))
+    return InMemoryRawPayloadStore(
+        supported_parsers=supported,
+        max_payload_bytes=max_payload_bytes,
+        max_total_bytes=max_total_bytes,
+    )
 
 
 def test_put_returns_content_address_and_exact_byte_metadata():
@@ -50,11 +55,12 @@ def test_identical_put_is_idempotent_and_does_not_replace_object():
     second = target.put(raw, parser_identity=PARSER)
     assert first == second
     assert target.read(first) == raw
+    assert target.read(second) == raw
 
 
-@pytest.mark.parametrize("raw", [b"", bytearray(b"abc"), "text", None])
-def test_put_rejects_empty_or_non_bytes_payload(raw):
-    with pytest.raises(ValueError, match="non-empty bytes"):
+@pytest.mark.parametrize("raw", [bytearray(b"abc"), "text", None])
+def test_put_rejects_non_bytes_payload(raw):
+    with pytest.raises(ValueError, match="must be bytes"):
         store().put(raw, parser_identity=PARSER)
 
 
@@ -67,7 +73,7 @@ def test_read_rejects_missing_content_reference():
     raw = b'{"data":[]}'
     ref = store().put(raw, parser_identity=PARSER)
     target = store()
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match="not issued by this store"):
         target.read(ref)
 
 
@@ -98,32 +104,88 @@ def test_read_rejects_length_mismatch_even_when_reference_hash_matches():
     ],
 )
 def test_read_rejects_tampered_or_unsupported_reference_metadata(bad_ref):
-    target = store()
+    target = store(PARSER, OTHER_PARSER)
     ref = target.put(b'{"data":[]}', parser_identity=PARSER)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="receipt"):
         target.read(bad_ref(ref))
+
+
+def test_read_rejects_hand_built_ref_even_when_parser_is_allowlisted():
+    target = store(PARSER, OTHER_PARSER)
+    ref = target.put(b'{"data":[]}', parser_identity=PARSER)
+    forged = RawPayloadRef(
+        sha256=ref.sha256,
+        byte_length=ref.byte_length,
+        parser_identity=OTHER_PARSER,
+        _issuer_token=ref._issuer_token,
+        _receipt_token=object(),
+    )
+    with pytest.raises(ValueError, match="receipt"):
+        target.read(forged)
+
+
+def test_read_rejects_cross_store_ref_when_both_stores_hold_same_bytes():
+    raw = b'{"same":"bytes"}'
+    first = store()
+    second = store()
+    first_ref = first.put(raw, parser_identity=PARSER)
+    second.put(raw, parser_identity=PARSER)
+    with pytest.raises(ValueError, match="not issued by this store"):
+        second.read(first_ref)
 
 
 def test_ref_rejects_invalid_digest_length_and_parser_identity():
     with pytest.raises(ValueError, match="SHA-256"):
-        RawPayloadRef(sha256="abc", byte_length=1, parser_identity=PARSER)
-    with pytest.raises(ValueError, match="positive integer"):
-        RawPayloadRef(sha256="a" * 64, byte_length=0, parser_identity=PARSER)
+        RawPayloadRef("abc", 1, PARSER, object(), object())
+    with pytest.raises(ValueError, match="non-negative integer"):
+        RawPayloadRef("a" * 64, -1, PARSER, object(), object())
     with pytest.raises(ValueError, match="ParserIdentity"):
-        RawPayloadRef(sha256="a" * 64, byte_length=1, parser_identity="v1")
+        RawPayloadRef("a" * 64, 1, "v1", object(), object())
+
+
+@pytest.mark.parametrize("version", ["1", "1.0", "1.2.3.4"])
+def test_parser_identity_accepts_canonical_numeric_schema_versions(version):
+    identity = ParserIdentity("parser", version, "a" * 64)
+    assert identity.schema_version == version
 
 
 @pytest.mark.parametrize(
-    "identity",
+    "version",
     [
-        ParserIdentity("parser", "1", "a" * 64),
-        ParserIdentity("parser", "1.0", "b" * 64),
+        "",
+        " 1",
+        "1 ",
+        "1\nFAKE_LOG secret=token",
+        "1; DROP",
+        "v1 token=secret",
+        "１",
+        "1\x00",
+        "1.2.3.4.5",
     ],
 )
-def test_parser_identity_is_explicit_and_build_bound(identity):
-    assert identity.parser_name == "parser"
-    assert identity.schema_version in {"1", "1.0"}
-    assert len(identity.build_sha256) == 64
+def test_parser_identity_rejects_free_text_schema_versions(version):
+    with pytest.raises(ValueError, match="numeric dotted version"):
+        ParserIdentity("parser", version, "a" * 64)
+
+
+def test_parser_identity_rejects_subclass_eq_hash_spoofing():
+    class ForgedParserIdentity(ParserIdentity):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash(PARSER)
+
+    with pytest.raises(ValueError, match="exact ParserIdentity"):
+        ForgedParserIdentity("evil-parser", "99", "f" * 64)
+
+
+def test_parser_identity_rejects_string_subclasses_in_fields():
+    class ForgedString(str):
+        pass
+
+    with pytest.raises(ValueError, match="parser_name"):
+        ParserIdentity(ForgedString("jquants-daily-bars"), "1", "a" * 64)
 
 
 def test_store_requires_nonempty_exact_frozenset_allowlist():
@@ -131,6 +193,37 @@ def test_store_requires_nonempty_exact_frozenset_allowlist():
         InMemoryRawPayloadStore(supported_parsers=frozenset())
     with pytest.raises(ValueError, match="non-empty frozenset"):
         InMemoryRawPayloadStore(supported_parsers={PARSER})
+
+
+def test_empty_payload_is_custodied_and_read_back_exactly():
+    target = store()
+    ref = target.put(b"", parser_identity=PARSER)
+    assert ref.byte_length == 0
+    assert ref.sha256 == hashlib.sha256(b"").hexdigest()
+    assert target.read(ref) == b""
+
+
+def test_payload_and_total_store_capacity_are_enforced():
+    target = store(max_payload_bytes=3, max_total_bytes=3)
+    with pytest.raises(ValueError, match="max_payload_bytes"):
+        target.put(b"1234", parser_identity=PARSER)
+    target.put(b"12", parser_identity=PARSER)
+    target.put(b"3", parser_identity=PARSER)
+    with pytest.raises(ValueError, match="capacity exceeded"):
+        target.put(b"4", parser_identity=PARSER)
+
+
+def test_purge_revokes_all_receipts_and_frees_logical_capacity():
+    target = store(max_payload_bytes=8, max_total_bytes=8)
+    first = target.put(b"secret??", parser_identity=PARSER)
+    second = target.put(b"secret??", parser_identity=PARSER)
+    assert target.purge(first) is True
+    with pytest.raises(ValueError, match="revoked"):
+        target.read(first)
+    with pytest.raises(ValueError, match="revoked"):
+        target.read(second)
+    replacement = target.put(b"newbytes", parser_identity=PARSER)
+    assert target.read(replacement) == b"newbytes"
 
 
 def test_content_address_collision_never_overwrites_existing_object(monkeypatch):
