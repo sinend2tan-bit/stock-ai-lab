@@ -1,0 +1,275 @@
+"""Ephemeral exact-byte custody and parser-derived binding for synthetic PIT tests.
+
+This module is deliberately NOT durable storage and is not wired to provider
+retrieval, production parsing, Gate B, or model training. It verifies that
+observations are derived from the exact bytes retained by the in-memory vault.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from typing import Any
+
+from .pit_store import (
+    EventObservation,
+    RetrievalSnapshot,
+    create_event_observation,
+    strict_as_of_observations,
+)
+
+
+class _JsonNumberToken(str):
+    """A JSON numeric token preserved verbatim, distinct from a JSON string."""
+
+
+class RawPayloadVaultError(ValueError):
+    """Raw payload bytes cannot be safely bound to the requested snapshot."""
+
+
+class InMemoryRawPayloadVault:
+    """Process-local, write-once store for exact raw response bytes.
+
+    The vault retains immutable bytes and the exact frozen snapshot metadata
+    keyed by snapshot ID. read_back verifies metadata identity, byte count,
+    and digest again before returning the exact bytes. Process exit destroys
+    all contents.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_payload_bytes: int = 8 * 1024 * 1024,
+        max_total_bytes: int = 32 * 1024 * 1024,
+        max_snapshots: int = 10_000,
+    ) -> None:
+        if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
+            raise RawPayloadVaultError("max_payload_bytes must be a positive integer")
+        if type(max_total_bytes) is not int or max_total_bytes <= 0:
+            raise RawPayloadVaultError("max_total_bytes must be a positive integer")
+        if type(max_snapshots) is not int or max_snapshots <= 0:
+            raise RawPayloadVaultError("max_snapshots must be a positive integer")
+        self._max_payload_bytes = max_payload_bytes
+        self._max_total_bytes = max_total_bytes
+        self._max_snapshots = max_snapshots
+        self._total_bytes = 0
+        self._lock = threading.RLock()
+        self._payloads: dict[str, bytes] = {}
+        self._snapshots: dict[str, RetrievalSnapshot] = {}
+
+    @staticmethod
+    def _require_snapshot(snapshot: RetrievalSnapshot) -> None:
+        if type(snapshot) is not RetrievalSnapshot:
+            raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+
+    def put(self, snapshot: RetrievalSnapshot, raw_payload: bytes) -> str:
+        """Bind exact response bytes to a snapshot after size/hash validation."""
+        self._require_snapshot(snapshot)
+        if type(raw_payload) is not bytes:
+            raise RawPayloadVaultError("raw_payload must be immutable bytes")
+        if len(raw_payload) != snapshot.raw_payload_bytes:
+            raise RawPayloadVaultError("raw payload byte count does not match snapshot")
+        if len(raw_payload) > self._max_payload_bytes:
+            raise RawPayloadVaultError("raw payload exceeds max_payload_bytes")
+        digest = hashlib.sha256(raw_payload).hexdigest()
+        if digest != snapshot.raw_payload_sha256:
+            raise RawPayloadVaultError("raw payload SHA-256 does not match snapshot")
+        with self._lock:
+            if snapshot.snapshot_id in self._payloads:
+                raise RawPayloadVaultError("snapshot payload is write-once and already exists")
+            if len(self._snapshots) >= self._max_snapshots:
+                raise RawPayloadVaultError("vault snapshot capacity exceeded")
+            if self._total_bytes + len(raw_payload) > self._max_total_bytes:
+                raise RawPayloadVaultError("vault total byte capacity exceeded")
+            self._payloads[snapshot.snapshot_id] = raw_payload
+            self._snapshots[snapshot.snapshot_id] = snapshot
+            self._total_bytes += len(raw_payload)
+        return digest
+
+    def read_back(self, snapshot: RetrievalSnapshot) -> bytes:
+        """Return exact stored bytes only after rechecking snapshot identity."""
+        self._require_snapshot(snapshot)
+        with self._lock:
+            stored_snapshot = self._snapshots.get(snapshot.snapshot_id)
+            if stored_snapshot is None:
+                raise RawPayloadVaultError("raw payload is not present in this process")
+            if snapshot != stored_snapshot:
+                raise RawPayloadVaultError("snapshot metadata does not match stored snapshot identity")
+            raw_payload = self._payloads.get(snapshot.snapshot_id)
+            if raw_payload is None:
+                raise RawPayloadVaultError("raw payload bytes are missing for the stored snapshot")
+            if len(raw_payload) != snapshot.raw_payload_bytes:
+                raise RawPayloadVaultError("stored raw payload byte count no longer matches snapshot")
+            digest = hashlib.sha256(raw_payload).hexdigest()
+            if digest != snapshot.raw_payload_sha256:
+                raise RawPayloadVaultError("stored raw payload SHA-256 no longer matches snapshot")
+            return raw_payload
+
+
+def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) -> dict[str, Any]:
+    if type(snapshot) is not RetrievalSnapshot:
+        raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+    if type(raw_payload) is not bytes:
+        raise RawPayloadVaultError("raw_payload must be immutable bytes")
+    if len(raw_payload) != snapshot.raw_payload_bytes:
+        raise RawPayloadVaultError("raw payload byte count does not match snapshot")
+    if hashlib.sha256(raw_payload).hexdigest() != snapshot.raw_payload_sha256:
+        raise RawPayloadVaultError("raw payload SHA-256 does not match snapshot")
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise RawPayloadVaultError(f"duplicate JSON object key: {key}")
+            result[key] = value
+        return result
+
+    def reject_nonstandard_constant(token: str) -> None:
+        raise RawPayloadVaultError(f"non-standard JSON constant is not allowed: {token}")
+
+    try:
+        root = json.loads(
+            raw_payload.decode("utf-8"),
+            parse_float=_JsonNumberToken,
+            parse_int=_JsonNumberToken,
+            parse_constant=reject_nonstandard_constant,
+            object_pairs_hook=unique_object,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RawPayloadVaultError("raw payload is not valid UTF-8 JSON") from exc
+    if not isinstance(root, dict):
+        raise RawPayloadVaultError("raw payload root must be a JSON object")
+    records = root.get("data")
+    if not isinstance(records, list):
+        raise RawPayloadVaultError("raw payload must contain a data array")
+    payload_cursor = root.get("pagination_key")
+    if payload_cursor != snapshot.cursor_out:
+        raise RawPayloadVaultError("payload pagination_key does not match snapshot cursor_out")
+    return {"root": root, "records": records}
+
+
+def derive_event_observation(
+    snapshot: RetrievalSnapshot,
+    raw_payload: bytes,
+    *,
+    record_ordinal: int,
+    availability_state: str = "unknown",
+    source_available_at_utc: str | None = None,
+    availability_evidence_ref: str | None = None,
+) -> EventObservation:
+    """Derive one corporate-action observation from its exact payload record.
+
+    The record ordinal is the zero-based index in the response's data array.
+    J-Quants daily OHLC uses Date, Code, ExRT and AdjFactor. Numeric JSON tokens
+    are retained as strings during parsing to avoid binary-float conversion.
+    """
+    if type(snapshot) is not RetrievalSnapshot:
+        raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+    if (
+        snapshot.source != "J-Quants"
+        or snapshot.api_version != "v2"
+        or snapshot.endpoint != "/v2/equities/bars/daily"
+    ):
+        raise RawPayloadVaultError(
+            "corporate-action parser only supports the J-Quants v2 daily OHLC endpoint"
+        )
+    parsed = _decode_verified_payload(snapshot, raw_payload)
+    records = parsed["records"]
+    if type(record_ordinal) is not int or not 0 <= record_ordinal < len(records):
+        raise RawPayloadVaultError("record_ordinal is outside the payload data array")
+    record = records[record_ordinal]
+    if not isinstance(record, dict):
+        raise RawPayloadVaultError("payload record must be a JSON object")
+    code = record.get("Code")
+    effective_date = record.get("Date")
+    ex_rights_type = record.get("ExRT")
+    factor = record.get("AdjFactor")
+    if not all(type(value) is str and value for value in
+               (code, effective_date, ex_rights_type)):
+        raise RawPayloadVaultError("payload record lacks string Code/Date/ExRT values")
+    if not isinstance(factor, _JsonNumberToken) or not factor:
+        raise RawPayloadVaultError("payload AdjFactor must be a JSON numeric token")
+    return create_event_observation(
+        snapshot=snapshot,
+        record_ordinal=record_ordinal,
+        code=code,
+        effective_date=effective_date,
+        ex_rights_type=ex_rights_type,
+        adjustment_factor_token=str(factor),
+        availability_state=availability_state,
+        source_available_at_utc=source_available_at_utc,
+        availability_evidence_ref=availability_evidence_ref,
+    )
+
+
+def verify_event_observation_payload_binding(
+    observation: EventObservation,
+    snapshot: RetrievalSnapshot,
+    raw_payload: bytes,
+) -> bool:
+    """Reparse exact bytes and reject caller-forged observation fields."""
+    if type(observation) is not EventObservation:
+        raise RawPayloadVaultError("observation must use the exact EventObservation type")
+    derived = derive_event_observation(
+        snapshot,
+        raw_payload,
+        record_ordinal=observation.record_ordinal,
+        availability_state=observation.availability_state,
+        source_available_at_utc=observation.source_available_at_utc,
+        availability_evidence_ref=observation.availability_evidence_ref,
+    )
+    if derived != observation:
+        raise RawPayloadVaultError("observation fields do not match the payload record at its ordinal")
+    return True
+
+
+def strict_as_of_observations_from_vault(
+    observations: list[EventObservation],
+    snapshots: list[RetrievalSnapshot],
+    vault: InMemoryRawPayloadVault,
+    *,
+    as_of_utc: str,
+    as_of_date: str,
+) -> dict[str, Any]:
+    """Fail closed unless every page and observation revalidates from vault bytes.
+
+    This is the end-to-end synthetic path. The older strict_as_of_observations
+    schema function remains available for compatibility and does not itself
+    verify payload bytes; callers requiring record-origin checks must use this
+    wrapper with the same in-memory vault that accepted the snapshots.
+    """
+    if type(vault) is not InMemoryRawPayloadVault:
+        raise RawPayloadVaultError("vault must be an InMemoryRawPayloadVault")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise RawPayloadVaultError("snapshots must be a non-empty list")
+    by_id: dict[str, RetrievalSnapshot] = {}
+    payloads: dict[str, bytes] = {}
+    for snapshot in snapshots:
+        if type(snapshot) is not RetrievalSnapshot or snapshot.snapshot_id in by_id:
+            raise RawPayloadVaultError("snapshots must have unique valid snapshot ids")
+        by_id[snapshot.snapshot_id] = snapshot
+        raw_payload = vault.read_back(snapshot)
+        _decode_verified_payload(snapshot, raw_payload)
+        payloads[snapshot.snapshot_id] = raw_payload
+    if not isinstance(observations, list):
+        raise RawPayloadVaultError("observations must be a list")
+    seen_records: set[tuple[str, int]] = set()
+    for observation in observations:
+        if type(observation) is not EventObservation:
+            raise RawPayloadVaultError("every observation must be an EventObservation")
+        record_key = (observation.snapshot_id, observation.record_ordinal)
+        if record_key in seen_records:
+            raise RawPayloadVaultError("duplicate observation for the same snapshot record ordinal")
+        seen_records.add(record_key)
+        snapshot = by_id.get(observation.snapshot_id)
+        if snapshot is None:
+            raise RawPayloadVaultError("observation references a snapshot outside the supplied chain")
+        verify_event_observation_payload_binding(
+            observation, snapshot, payloads[snapshot.snapshot_id]
+        )
+    return strict_as_of_observations(
+        observations,
+        snapshots,
+        as_of_utc=as_of_utc,
+        as_of_date=as_of_date,
+    )
