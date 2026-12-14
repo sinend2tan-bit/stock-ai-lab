@@ -1,0 +1,135 @@
+import hashlib
+import json
+
+import pytest
+
+from jquants_lab.pit_store import (
+    create_event_observation, create_retrieval_snapshot,
+    serialize_observation, serialize_snapshot, strict_as_of_observations,
+    validate_snapshot_chain,
+)
+
+
+def snapshot(snapshot_id, page_index, cursor_in, cursor_out, payload, retrieved="2024-01-02T00:00:00Z"):
+    return create_retrieval_snapshot(
+        snapshot_id=snapshot_id, request_id="batch-1", source="J-Quants",
+        api_version="v2", endpoint="/v2/equities/bars/daily",
+        request_params={"from": "2024-01-01", "to": "2024-01-31"},
+        page_index=page_index, cursor_in=cursor_in, cursor_out=cursor_out,
+        retrieved_at_utc=retrieved, http_status=200, raw_payload=payload,
+        parser_version="pit-parser-0.1",
+    )
+
+
+def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
+    raw = b'{"data":[{"AdjFactor":0.1234567890123456789}]}'
+    item = snapshot("s0", 0, None, None, raw)
+    assert item.raw_payload_bytes == len(raw)
+    assert item.raw_payload_sha256 == hashlib.sha256(raw).hexdigest()
+    assert item.request_params_json == '{"from":"2024-01-01","to":"2024-01-31"}'
+    assert json.loads(serialize_snapshot(item))["snapshot_id"] == "s0"
+
+
+@pytest.mark.parametrize("params", [
+    {"api_key": "secret"}, {"Authorization": "Bearer secret"},
+    {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
+])
+def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
+    with pytest.raises(ValueError):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params=params,
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
+def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
+    with pytest.raises(ValueError, match="UTC"):
+        snapshot("s0", 0, None, None, b"{}", timestamp)
+
+
+def test_snapshot_chain_requires_contiguous_pages_and_cursor_lineage():
+    first = snapshot("s0", 0, None, "cursor-1", b'{"pagination_key":"cursor-1"}')
+    second = snapshot("s1", 1, "cursor-1", None, b'{"data":[]}')
+    assert validate_snapshot_chain([second, first])
+    with pytest.raises(ValueError, match="cursor lineage"):
+        validate_snapshot_chain([first, snapshot("s1", 1, "wrong", None, b"{}")])
+    with pytest.raises(ValueError, match="incomplete"):
+        validate_snapshot_chain([first])
+
+
+def test_event_observations_preserve_exact_factor_and_same_day_duplicates():
+    snap = snapshot("s0", 0, None, None, b'{"data":[]}')
+    one = create_event_observation(
+        snapshot=snap, record_ordinal=4, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.1234567890123456789",
+        availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+    )
+    two = create_event_observation(
+        snapshot=snap, record_ordinal=5, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-09T23:00:00Z",
+    )
+    assert one.record_ordinal != two.record_ordinal
+    assert one.adjustment_factor_token == "0.1234567890123456789"
+    assert json.loads(serialize_observation(one))["payload_sha256"] == snap.raw_payload_sha256
+
+
+def test_strict_as_of_excludes_unknown_and_future_source_availability():
+    snap = snapshot("s0", 0, None, None, b'{"data":[]}')
+    known = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+    )
+    unknown = create_event_observation(
+        snapshot=snap, record_ordinal=1, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+    )
+    future = create_event_observation(
+        snapshot=snap, record_ordinal=2, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-02-01T00:00:00Z",
+    )
+    result = strict_as_of_observations(
+        [known, unknown, future], [snap],
+        as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
+    )
+    assert [row["record_ordinal"] for row in result["observations"]] == [0]
+    assert [row["reason"] for row in result["excluded"]] == [
+        "source_availability_unknown", "source_available_after_cutoff"
+    ]
+    assert result["coverage_complete"] is True
+    assert "provider-level" in result["coverage_note"]
+
+
+def test_strict_as_of_excludes_late_retrieval_and_future_effective_date():
+    snap = snapshot("s0", 0, None, None, b"{}", retrieved="2024-01-20T00:00:00Z")
+    event = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+    )
+    result = strict_as_of_observations(
+        [event], [snap], as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
+    )
+    assert result["observations"] == []
+    assert result["excluded"][0]["reason"] == "retrieved_after_cutoff"
+    assert result["coverage_complete"] is False
+
+
+def test_strict_as_of_excludes_effective_date_after_cutoff():
+    snap = snapshot("s0", 0, None, None, b"{}")
+    event = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-16",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+    )
+    result = strict_as_of_observations(
+        [event], [snap], as_of_utc="2024-01-15T00:00:00Z", as_of_date="2024-01-15",
+    )
+    assert result["observations"] == []
+    assert result["excluded"][0]["reason"] == "effective_after_cutoff"
