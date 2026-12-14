@@ -916,3 +916,15 @@ def test_json_decoder_preserves_only_adjustment_factor_decimal_tokens():
 def test_json_decoder_rejects_non_object_top_level_payload():
     with pytest.raises(ValueError, match="must be an object"):
         _decode_json_payload('[{"AdjFactor":0.5}]')
+
+
+def test_dedupe_treats_decimal_scale_variants_as_same_numeric_payload():
+    from decimal import Decimal
+
+    rows = [
+        {"Date": "2024-01-09", "Code": "7203", "AdjFactor": Decimal("1.0")},
+        {"Date": "2024-01-09", "Code": "7203", "AdjFactor": Decimal("1.0000")},
+    ]
+    unique, duplicates = dedupe_records(rows, ("Date", "Code"))
+    assert duplicates == 1
+    assert len(unique) == 1
