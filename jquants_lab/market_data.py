@@ -54,6 +54,42 @@ def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Dec
     return result
 
 
+def _resolve_exact_adjustment_factor(
+    record: Mapping[str, Any], factor_raw: Any, index: int
+) -> Decimal:
+    """Resolve the exact factor, honouring a present AdjustmentFactorExact.
+
+    A canonical row carries both the float compatibility field and the
+    exact string. Ignoring the exact field would silently lose precision
+    when such a row is re-normalized, and would let a contradictory exact
+    value pass unnoticed, so a present exact field is validated and wins:
+    a float factor must be exactly its float rounding, any other factor
+    representation must equal it exactly.
+    """
+    factor_exact = _exact_adjustment_factor(factor_raw)
+    if "AdjustmentFactorExact" not in record:
+        return factor_exact
+    exact_raw = record["AdjustmentFactorExact"]
+    if isinstance(exact_raw, float):
+        raise ValueError(
+            f"record[{index}].AdjustmentFactorExact must be exact "
+            "Decimal/string, not float"
+        )
+    exact = _exact_adjustment_factor(
+        exact_raw, f"record[{index}].AdjustmentFactorExact"
+    )
+    if isinstance(factor_raw, float):
+        consistent = math.isfinite(factor_raw) and factor_raw == float(exact)
+    else:
+        consistent = factor_exact == exact
+    if not consistent:
+        raise ValueError(
+            f"record[{index}] has conflicting AdjustmentFactor/"
+            "AdjustmentFactorExact factors"
+        )
+    return exact
+
+
 def extract_adjustment_events(
     records: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -104,7 +140,7 @@ def extract_adjustment_events(
             if ex_rights_type is not None:
                 raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
             raise ValueError(f"record[{index}] is missing AdjustmentFactor")
-        factor_exact = _exact_adjustment_factor(factor_raw)
+        factor_exact = _resolve_exact_adjustment_factor(record, factor_raw, index)
         factor = _number(factor_raw, "AdjustmentFactor")
         if factor_exact != Decimal("1") and ex_rights_type is None:
             raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
@@ -196,7 +232,9 @@ def normalize_daily_bars(
         # A no-trade row may still carry a corporate-action event, and a
         # missing/invalid factor must not be silently treated as "no event".
         factor_raw = _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index)
-        adjustment_factor_exact = _exact_adjustment_factor(factor_raw)
+        adjustment_factor_exact = _resolve_exact_adjustment_factor(
+            record, factor_raw, index
+        )
         adjustment_factor = _number(factor_raw, "AdjustmentFactor")
         ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (

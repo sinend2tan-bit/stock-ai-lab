@@ -302,3 +302,52 @@ def test_adjustment_factor_near_one_is_not_rounded_to_unit_event():
 
     assert event["AdjustmentFactorExact"] == "1.0000000000000000001"
     assert row["AdjustmentFactorExact"] == "1.0000000000000000001"
+
+
+def test_canonical_exact_factor_survives_renormalization():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.12345678901234568
+    record["AdjustmentFactorExact"] = "0.12345678901234567890123456789"
+    record["ExRT"] = "1"
+
+    event = extract_adjustment_events([record])[0]
+    row = normalize_daily_bars([record])[0]
+
+    assert event["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
+    assert row["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
+
+
+@pytest.mark.parametrize(
+    "factor,exact",
+    [
+        (0.5, "999"),
+        (0.5, "0.25"),
+        ("0.5", "0.25"),
+        (1, "2"),
+    ],
+)
+def test_contradictory_exact_factor_fails_closed(factor, exact):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = factor
+    record["AdjustmentFactorExact"] = exact
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        normalize_daily_bars([record])
+
+
+@pytest.mark.parametrize("exact", [0.5, None, True, "0", "-0.5", "NaN"])
+def test_invalid_exact_factor_field_fails_closed(exact):
+    from decimal import Decimal
+
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = Decimal("0.5")
+    record["AdjustmentFactorExact"] = exact
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="AdjustmentFactorExact"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="AdjustmentFactorExact"):
+        normalize_daily_bars([record])
