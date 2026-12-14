@@ -1,116 +1,185 @@
 """Synthetic-only content-addressed raw-payload custody contract.
 
-This module intentionally provides an in-memory test double only. It performs
-no filesystem, network, cloud, credential, provider, or model integration.
-A production adapter requires a separate design and review.
+This module is an in-memory test double. It provides store-issued receipts,
+bounded retention and logical purge only; it does not prove parser execution,
+provider origin, request authenticity, retrieval time, snapshot consistency,
+durable retention, or secure erasure. A production adapter requires a separate
+design and review.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import re
+import threading
 from typing import Final
 
 
 _SHA256_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _PARSER_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SCHEMA_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9]+(?:\.[0-9]+){0,3}$")
 
 
 @dataclass(frozen=True)
 class ParserIdentity:
-    """Immutable identity of the parser that will interpret retained bytes."""
+    """Declared parser metadata; not proof that this parser actually executed."""
 
     parser_name: str
     schema_version: str
     build_sha256: str
 
     def __post_init__(self) -> None:
-        if (not isinstance(self.parser_name, str)
-                or not _PARSER_NAME_RE.fullmatch(self.parser_name)):
+        if type(self) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        if type(self.parser_name) is not str or not _PARSER_NAME_RE.fullmatch(self.parser_name):
             raise ValueError("parser_name must be a normalized identifier")
-        if (not isinstance(self.schema_version, str)
-                or not self.schema_version
-                or self.schema_version != self.schema_version.strip()
-                or len(self.schema_version) > 64):
-            raise ValueError("schema_version must be a non-empty trimmed version")
-        if (not isinstance(self.build_sha256, str)
-                or not _SHA256_RE.fullmatch(self.build_sha256)):
+        if (type(self.schema_version) is not str
+                or len(self.schema_version) > 32
+                or not _SCHEMA_VERSION_RE.fullmatch(self.schema_version)):
+            raise ValueError("schema_version must be a numeric dotted version")
+        if type(self.build_sha256) is not str or not _SHA256_RE.fullmatch(self.build_sha256):
             raise ValueError("build_sha256 must be lowercase SHA-256 hex")
 
 
 @dataclass(frozen=True)
 class RawPayloadRef:
-    """Content address plus integrity and parser identity metadata."""
+    """Store-issued receipt for exact bytes and declared parser metadata."""
 
     sha256: str
     byte_length: int
     parser_identity: ParserIdentity
+    _issuer_token: object = field(repr=False, compare=False)
+    _receipt_token: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.sha256, str) or not _SHA256_RE.fullmatch(self.sha256):
+        if type(self) is not RawPayloadRef:
+            raise ValueError("ref must use the exact RawPayloadRef type")
+        if type(self.sha256) is not str or not _SHA256_RE.fullmatch(self.sha256):
             raise ValueError("sha256 must be lowercase SHA-256 hex")
-        if type(self.byte_length) is not int or self.byte_length <= 0:
-            raise ValueError("byte_length must be a positive integer")
-        if not isinstance(self.parser_identity, ParserIdentity):
+        if type(self.byte_length) is not int or self.byte_length < 0:
+            raise ValueError("byte_length must be a non-negative integer")
+        if type(self.parser_identity) is not ParserIdentity:
             raise ValueError("parser_identity must be a ParserIdentity")
 
 
 class InMemoryRawPayloadStore:
-    """Immutable content-addressed fake used only for synthetic acceptance tests.
+    """Bounded process-local fake with store-issued, non-transferable receipts.
 
-    Parser identities are allowlisted at construction. There is deliberately
-    no update, delete, persistence, or provider-facing method.
+    Empty byte strings are valid custody objects. Purge revokes all receipts
+    for the content address and removes the in-memory object, but is not a
+    secure-erasure guarantee. Parser identity is declared metadata only.
     """
 
-    def __init__(self, *, supported_parsers: frozenset[ParserIdentity]) -> None:
+    def __init__(
+        self,
+        *,
+        supported_parsers: frozenset[ParserIdentity],
+        max_payload_bytes: int = 8 * 1024 * 1024,
+        max_total_bytes: int = 32 * 1024 * 1024,
+    ) -> None:
         if type(supported_parsers) is not frozenset or not supported_parsers:
             raise ValueError("supported_parsers must be a non-empty frozenset")
-        if any(not isinstance(item, ParserIdentity) for item in supported_parsers):
+        if any(type(item) is not ParserIdentity for item in supported_parsers):
             raise ValueError("supported_parsers contains an invalid parser identity")
-        self._supported_parsers = supported_parsers
+        if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
+            raise ValueError("max_payload_bytes must be a positive integer")
+        if type(max_total_bytes) is not int or max_total_bytes <= 0:
+            raise ValueError("max_total_bytes must be a positive integer")
+        self._supported_parser_keys = frozenset(self._parser_key(item) for item in supported_parsers)
+        self._max_payload_bytes = max_payload_bytes
+        self._max_total_bytes = max_total_bytes
+        self._issuer_token = object()
         self._objects: dict[str, bytes] = {}
+        self._receipts: dict[object, tuple[str, int, ParserIdentity]] = {}
+        self._total_bytes = 0
+        self._lock = threading.RLock()
 
-    def put(self, raw_bytes: bytes, *, parser_identity: ParserIdentity) -> RawPayloadRef:
-        """Store exact non-empty bytes once and return a stable content reference."""
-        if type(raw_bytes) is not bytes or not raw_bytes:
-            raise ValueError("raw_bytes must be non-empty bytes")
-        self._require_supported_parser(parser_identity)
-        digest = hashlib.sha256(raw_bytes).hexdigest()
-        existing = self._objects.get(digest)
-        if existing is not None and existing != raw_bytes:
-            # Defensive collision handling: never replace an existing object.
-            raise ValueError("content-address collision; overwrite refused")
-        if existing is None:
-            self._objects[digest] = raw_bytes
-        return RawPayloadRef(
-            sha256=digest,
-            byte_length=len(raw_bytes),
-            parser_identity=parser_identity,
+    @staticmethod
+    def _parser_key(parser_identity: ParserIdentity) -> tuple[str, str, str]:
+        return (
+            parser_identity.parser_name,
+            parser_identity.schema_version,
+            parser_identity.build_sha256,
         )
 
+    def put(self, raw_bytes: bytes, *, parser_identity: ParserIdentity) -> RawPayloadRef:
+        """Store exact bytes, including empty bodies, and issue a receipt."""
+        if type(raw_bytes) is not bytes:
+            raise ValueError("raw_bytes must be bytes")
+        if len(raw_bytes) > self._max_payload_bytes:
+            raise ValueError("raw payload exceeds max_payload_bytes")
+        self._require_supported_parser(parser_identity)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        with self._lock:
+            existing = self._objects.get(digest)
+            if existing is not None and existing != raw_bytes:
+                raise ValueError("content-address collision; overwrite refused")
+            if existing is None:
+                if self._total_bytes + len(raw_bytes) > self._max_total_bytes:
+                    raise ValueError("store capacity exceeded")
+                self._objects[digest] = raw_bytes
+                self._total_bytes += len(raw_bytes)
+            receipt_token = object()
+            self._receipts[receipt_token] = (digest, len(raw_bytes), parser_identity)
+            return RawPayloadRef(
+                sha256=digest,
+                byte_length=len(raw_bytes),
+                parser_identity=parser_identity,
+                _issuer_token=self._issuer_token,
+                _receipt_token=receipt_token,
+            )
+
     def read(self, ref: RawPayloadRef) -> bytes:
-        """Read and re-verify exact bytes on every access."""
-        if not isinstance(ref, RawPayloadRef):
-            raise ValueError("ref must be a RawPayloadRef")
-        self._require_supported_parser(ref.parser_identity)
-        raw_bytes = self._objects.get(ref.sha256)
-        if raw_bytes is None:
-            raise ValueError("raw payload reference is missing")
-        actual_length = len(raw_bytes)
-        actual_digest = hashlib.sha256(raw_bytes).hexdigest()
-        if actual_length != ref.byte_length:
-            raise ValueError("raw payload byte length mismatch")
-        if actual_digest != ref.sha256:
-            raise ValueError("raw payload SHA-256 mismatch")
-        return raw_bytes
+        """Read only a receipt issued by this store and re-check exact bytes."""
+        with self._lock:
+            digest, byte_length, parser_identity = self._validate_receipt(ref)
+            raw_bytes = self._objects.get(digest)
+            if raw_bytes is None:
+                raise ValueError("raw payload reference is missing")
+            actual_length = len(raw_bytes)
+            actual_digest = hashlib.sha256(raw_bytes).hexdigest()
+            if actual_length != byte_length:
+                raise ValueError("raw payload byte length mismatch")
+            if actual_digest != digest:
+                raise ValueError("raw payload SHA-256 mismatch")
+            return raw_bytes
 
     def verify(self, ref: RawPayloadRef) -> bool:
         """Return true only after a full integrity-checked read-back."""
         self.read(ref)
         return True
 
+    def purge(self, ref: RawPayloadRef) -> bool:
+        """Logically purge content and revoke every receipt for its digest.
+
+        This is an in-memory lifecycle control, not secure memory erasure.
+        Production secret handling requires a separately audited quarantine,
+        retention, and purge mechanism.
+        """
+        with self._lock:
+            digest, _byte_length, _parser_identity = self._validate_receipt(ref)
+            raw_bytes = self._objects.pop(digest, None)
+            if raw_bytes is not None:
+                self._total_bytes -= len(raw_bytes)
+            revoked = [token for token, item in self._receipts.items() if item[0] == digest]
+            for token in revoked:
+                del self._receipts[token]
+            return raw_bytes is not None
+
+    def _validate_receipt(self, ref: RawPayloadRef) -> tuple[str, int, ParserIdentity]:
+        if type(ref) is not RawPayloadRef:
+            raise ValueError("ref must use the exact RawPayloadRef type")
+        if ref._issuer_token is not self._issuer_token:
+            raise ValueError("raw payload receipt was not issued by this store")
+        receipt = self._receipts.get(ref._receipt_token)
+        expected = (ref.sha256, ref.byte_length, ref.parser_identity)
+        if receipt is None or receipt != expected:
+            raise ValueError("raw payload receipt is invalid or revoked")
+        self._require_supported_parser(ref.parser_identity)
+        return receipt
+
     def _require_supported_parser(self, parser_identity: ParserIdentity) -> None:
-        if not isinstance(parser_identity, ParserIdentity):
-            raise ValueError("parser_identity must be a ParserIdentity")
-        if parser_identity not in self._supported_parsers:
+        if type(parser_identity) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        if self._parser_key(parser_identity) not in self._supported_parser_keys:
             raise ValueError("unsupported parser identity")
