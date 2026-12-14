@@ -163,6 +163,26 @@ def test_vault_read_back_rejects_same_id_with_different_snapshot_metadata():
         vault.read_back(different_identity)
 
 
+def test_vault_read_back_normalizes_missing_payload_map_entry():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    del vault._payloads[snap.snapshot_id]
+
+    with pytest.raises(RawPayloadVaultError, match="payload bytes are missing"):
+        vault.read_back(snap)
+
+
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+def test_parser_rejects_nonstandard_json_numeric_constants(constant):
+    raw = b'{"data":[],"unexpected":' + constant + b'}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="non-standard JSON constant"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
 def test_vault_read_back_revalidates_the_stored_bytes():
     raw = b'{"data":[]}'
     snap = snapshot(payload=raw)
