@@ -119,8 +119,6 @@ def test_exact_decimal_must_agree_with_any_decimal_source_alias():
         reconstruct_point_in_time_ohlcv([event], as_of_date="2024-01-11")
 
     event["AdjFactor"] = 0.5
-    # Float is the explicitly documented lossy compatibility field; exact
-    # source string remains authoritative and is not compared to this float.
     assert reconstruct_point_in_time_ohlcv(
         [event], as_of_date="2024-01-11"
     )[0]["PITClose"] == 8.0
@@ -139,13 +137,15 @@ def test_invalid_adjustment_factors_fail_closed(bad):
 
 
 def test_cumulative_factor_size_is_bounded():
+    start = date(2024, 1, 1)
     records = [
-        bar("2024-01-10", factor="1e60", event="1"),
-        bar("2024-01-11", factor="1e60", event="1"),
-        bar("2024-01-12", factor="1e60", event="1"),
+        bar((start + timedelta(days=offset)).isoformat(), factor="1e60", event="1")
+        for offset in range(100)
     ]
     with pytest.raises(ValueError, match="cumulative factor exceeds"):
-        reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-12")
+        reconstruct_point_in_time_ohlcv(
+            records, as_of_date=(start + timedelta(days=99)).isoformat()
+        )
 
 
 def test_non_unit_factor_requires_valid_event_type():
