@@ -245,3 +245,20 @@ def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows()
 def test_normalize_rejects_non_bool_events_extracted_flag():
     with pytest.raises(ValueError, match="events_extracted must be a bool"):
         normalize_daily_bars([], events_extracted="yes")
+
+
+@pytest.mark.parametrize(
+    "bad_records",
+    [None, "records", b"records", 42, 1.5, object()],
+    ids=["none", "str", "bytes", "int", "float", "object"],
+)
+def test_normalize_daily_bars_with_events_rejects_non_sequence_inputs(bad_records):
+    with pytest.raises(ValueError, match="records must be a sequence of mappings"):
+        normalize_daily_bars_with_events(bad_records)
+
+
+def test_normalize_daily_bars_with_events_accepts_tuple_input():
+    records = tuple(make_daily_bars(codes=("7203",), days=1))
+    bars, events = normalize_daily_bars_with_events(records)
+    assert len(bars) == 1
+    assert events == []

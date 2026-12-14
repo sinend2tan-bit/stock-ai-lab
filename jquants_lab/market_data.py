@@ -268,8 +268,14 @@ def normalize_daily_bars_with_events(
     action carried only by a no-trade row survives in the event stream even
     though its OHLCV row is omitted from the bars.
     """
-    # Materialise once so one-shot sequences are not consumed twice.
-    materialised = list(records) if not isinstance(records, (str, bytes)) else records
+    # Match the input contract of the two underlying normalizers before
+    # materialising. In particular, None must fail closed with ValueError
+    # rather than leaking TypeError from list(None).
+    if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
+        raise ValueError("records must be a sequence of mappings")
+    # Materialise once so one-shot-compatible Sequence implementations are
+    # traversed only once by each downstream operation.
+    materialised = list(records)
     events = extract_adjustment_events(materialised)  # type: ignore[arg-type]
     bars = normalize_daily_bars(
         materialised,  # type: ignore[arg-type]
