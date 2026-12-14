@@ -35,7 +35,23 @@ class InMemoryRawPayloadVault:
     all contents.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_payload_bytes: int = 8 * 1024 * 1024,
+        max_total_bytes: int = 32 * 1024 * 1024,
+        max_snapshots: int = 10_000,
+    ) -> None:
+        if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
+            raise RawPayloadVaultError("max_payload_bytes must be a positive integer")
+        if type(max_total_bytes) is not int or max_total_bytes <= 0:
+            raise RawPayloadVaultError("max_total_bytes must be a positive integer")
+        if type(max_snapshots) is not int or max_snapshots <= 0:
+            raise RawPayloadVaultError("max_snapshots must be a positive integer")
+        self._max_payload_bytes = max_payload_bytes
+        self._max_total_bytes = max_total_bytes
+        self._max_snapshots = max_snapshots
+        self._total_bytes = 0
         self._payloads: dict[str, bytes] = {}
         self._snapshots: dict[str, RetrievalSnapshot] = {}
 
@@ -51,13 +67,20 @@ class InMemoryRawPayloadVault:
             raise RawPayloadVaultError("raw_payload must be immutable bytes")
         if len(raw_payload) != snapshot.raw_payload_bytes:
             raise RawPayloadVaultError("raw payload byte count does not match snapshot")
+        if len(raw_payload) > self._max_payload_bytes:
+            raise RawPayloadVaultError("raw payload exceeds max_payload_bytes")
         digest = hashlib.sha256(raw_payload).hexdigest()
         if digest != snapshot.raw_payload_sha256:
             raise RawPayloadVaultError("raw payload SHA-256 does not match snapshot")
         if snapshot.snapshot_id in self._payloads:
             raise RawPayloadVaultError("snapshot payload is write-once and already exists")
+        if len(self._snapshots) >= self._max_snapshots:
+            raise RawPayloadVaultError("vault snapshot capacity exceeded")
+        if self._total_bytes + len(raw_payload) > self._max_total_bytes:
+            raise RawPayloadVaultError("vault total byte capacity exceeded")
         self._payloads[snapshot.snapshot_id] = raw_payload
         self._snapshots[snapshot.snapshot_id] = snapshot
+        self._total_bytes += len(raw_payload)
         return digest
 
     def read_back(self, snapshot: RetrievalSnapshot) -> bytes:
