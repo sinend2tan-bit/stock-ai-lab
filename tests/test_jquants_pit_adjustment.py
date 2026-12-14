@@ -211,6 +211,18 @@ def test_invalid_ohlc_and_negative_volume_fail_closed():
         reconstruct_point_in_time_ohlcv([bad_volume], as_of_date="2024-01-10")
 
 
+def test_rounded_output_outside_finite_float_range_fails_closed():
+    start = date(2024, 1, 1)
+    records = [bar(start.isoformat(), close="1e64", volume="1")]
+    for offset in range(1, 7):
+        day = (start + timedelta(days=offset)).isoformat()
+        records.append(bar(day, factor="1e64", event="1"))
+    with pytest.raises(ValueError, match="exceeds finite float range"):
+        reconstruct_point_in_time_ohlcv(
+            records, as_of_date=(start + timedelta(days=6)).isoformat()
+        )
+
+
 def test_linear_suffix_precomputation_handles_long_single_security_history():
     start = date(2020, 1, 1)
     records = []
