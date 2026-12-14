@@ -135,8 +135,8 @@ def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) ->
             parse_constant=reject_nonstandard_constant,
             object_pairs_hook=unique_object,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RawPayloadVaultError("raw payload is not valid UTF-8 JSON") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise RawPayloadVaultError("raw payload is not valid UTF-8 JSON or exceeds parser nesting limits") from exc
     if not isinstance(root, dict):
         raise RawPayloadVaultError("raw payload root must be a JSON object")
     records = root.get("data")
