@@ -531,3 +531,28 @@ def test_parser_accepts_canonical_alphanumeric_jquants_code():
     observation = derive_event_observation(snap, raw, record_ordinal=0)
 
     assert observation.code == "285A"
+
+
+
+@pytest.mark.parametrize(
+    "snapshot_id",
+    ["snapshot-secret=abc", "snapshot-api_key:abc"],
+)
+def test_snapshot_identifiers_reject_credential_like_material(snapshot_id):
+    with pytest.raises(ValueError, match="credential-like"):
+        snapshot(snapshot_id=snapshot_id)
+
+
+def test_parser_rejects_credential_like_availability_evidence_reference():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(ValueError, match="credential-like"):
+        derive_event_observation(
+            snap,
+            raw,
+            record_ordinal=0,
+            availability_state="known",
+            source_available_at_utc="2024-01-01T00:00:00Z",
+            availability_evidence_ref="https://example.invalid/proof?token=secret",
+        )
