@@ -124,6 +124,16 @@ def test_exact_decimal_must_agree_with_any_decimal_source_alias():
     )[0]["PITClose"] == 8.0
 
 
+def test_exact_factor_wins_over_lossy_float_alias_when_decimal_source_agrees():
+    event = bar("2024-01-11", close="8", factor="0.12345678901234567890123456789", event="1")
+    event["AdjustmentFactor"] = 0.12345678901234568
+    event["AdjustmentFactorExact"] = "0.12345678901234567890123456789"
+    rows = reconstruct_point_in_time_ohlcv(
+        [event], as_of_date="2024-01-11"
+    )
+    assert rows[0]["PITPriceCumFactor"] == "1/1"
+
+
 @pytest.mark.parametrize("bad", [
     None, Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1"),
     Decimal("1e1000000"), Decimal("1e-1000000"),
