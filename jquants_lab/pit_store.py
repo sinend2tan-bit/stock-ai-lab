@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
@@ -95,6 +96,12 @@ class RetrievalSnapshot:
             raise ValueError("request_params_json must be canonical JSON") from exc
         if _params_json(parsed_params) != self.request_params_json:
             raise ValueError("request_params_json must be canonical JSON")
+        expected = hashlib.sha256(json.dumps(
+            [self.source, self.api_version, self.endpoint, self.request_params_json],
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        if self.request_fingerprint != expected:
+            raise ValueError("request_fingerprint does not match request identity")
 
 
 def create_retrieval_snapshot(
@@ -104,6 +111,8 @@ def create_retrieval_snapshot(
     http_status: int, raw_payload: bytes, parser_version: str,
 ) -> RetrievalSnapshot:
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
+    if "?" in endpoint or "#" in endpoint:
+        raise ValueError("endpoint must not contain query strings or fragments")
     params = _params_json(request_params)
     fingerprint = hashlib.sha256(json.dumps(
         [source, api_version, endpoint, params], ensure_ascii=False,
@@ -139,7 +148,13 @@ class EventObservation:
     def __post_init__(self) -> None:
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
-        _text(self.adjustment_factor_token, "adjustment_factor_token")
+        factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
+        try:
+            factor = Decimal(factor_token)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("adjustment_factor_token must be a positive finite decimal token") from exc
+        if not factor.is_finite() or factor <= 0:
+            raise ValueError("adjustment_factor_token must be a positive finite decimal token")
         _text(self.parser_version, "parser_version")
         if type(self.record_ordinal) is not int or self.record_ordinal < 0:
             raise ValueError("record_ordinal must be a non-negative integer")
@@ -251,20 +266,21 @@ def strict_as_of_observations(
             continue
         excluded.append({"record_ordinal": item.record_ordinal, "reason": reason})
     try:
-        coverage_complete = validate_snapshot_chain(snapshots) and all(
+        pagination_complete = validate_snapshot_chain(snapshots) and all(
             datetime.fromisoformat(item.retrieved_at_utc.replace("Z", "+00:00")) <= cutoff
             for item in snapshots
         )
     except ValueError:
-        coverage_complete = False
+        pagination_complete = False
     return {
         "observations": [asdict(item) for item in selected],
         "excluded": excluded,
-        "coverage_complete": coverage_complete,
+        "pagination_complete": pagination_complete,
+        "provider_coverage": "unknown",
         "coverage_note": (
             "pagination chain is contiguous; provider-level historical completeness and revision availability remain unproven"
-            if coverage_complete else
-            "retrieval coverage is incomplete or includes pages retrieved after cutoff"
+            if pagination_complete else
+            "pagination chain is incomplete or includes pages retrieved after cutoff"
         ),
     }
 
