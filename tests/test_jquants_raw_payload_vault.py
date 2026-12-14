@@ -245,3 +245,12 @@ def test_strict_as_of_from_vault_rejects_duplicate_record_observations():
             as_of_utc="2024-01-15T00:00:00Z",
             as_of_date="2024-01-15",
         )
+
+
+
+def test_parser_rejects_unapproved_provider_or_endpoint_schema():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw, endpoint="/v2/fins/summary")
+
+    with pytest.raises(RawPayloadVaultError, match="only supports"):
+        derive_event_observation(snap, raw, record_ordinal=0)
