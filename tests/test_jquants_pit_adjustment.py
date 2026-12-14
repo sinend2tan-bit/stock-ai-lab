@@ -49,15 +49,18 @@ def test_rights_issue_factor_adjusts_price_but_not_volume():
     assert rows[0]["PITVolumeCumFactor"] == "1/1"
 
 
-def test_as_of_date_excludes_future_events():
-    records = [
-        bar("2024-01-10", close="100", volume="1000"),
-        bar("2024-01-11", close="50", volume="2000", factor="0.5", event="1"),
-    ]
+def test_as_of_date_uses_only_the_available_snapshot():
+    records = [bar("2024-01-10", close="100", volume="1000")]
     rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-10")
     assert len(rows) == 1
     assert rows[0]["PITClose"] == 100.0
     assert rows[0]["PITVolume"] == 1000.0
+
+    future_event = bar("2024-01-11", close="50", volume="2000", factor="0.5", event="1")
+    with pytest.raises(ValueError, match="later than as_of_date"):
+        reconstruct_point_in_time_ohlcv(
+            records + [future_event], as_of_date="2024-01-10"
+        )
 
 
 def test_multiple_events_accumulate_independently_for_price_and_volume():
