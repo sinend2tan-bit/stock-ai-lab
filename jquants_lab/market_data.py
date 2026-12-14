@@ -42,11 +42,28 @@ def _field_with_alias(
 
 
 def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Decimal:
-    """Return a finite positive Decimal without passing through binary float."""
+    """Return a finite positive Decimal from an explicitly exact input type.
+
+    Decimal values, built-in integers, and unpadded decimal strings are exact
+    inputs. A built-in float is accepted only for 1.0, which is exactly
+    representable and denotes the no-adjustment baseline; non-unit floats and
+    float subclasses are rejected because their original decimal token cannot
+    be recovered. Other numeric-like objects (including NumPy scalars) are
+    rejected rather than being stringified into an exact-looking marker.
+    """
     if isinstance(value, bool):
         raise ValueError(f"{field} must be a finite positive decimal")
     try:
-        result = value if isinstance(value, Decimal) else Decimal(str(value))
+        if isinstance(value, Decimal):
+            result = value
+        elif type(value) is int:
+            result = Decimal(value)
+        elif type(value) is str and value and value == value.strip():
+            result = Decimal(value)
+        elif type(value) is float and value == 1.0:
+            result = Decimal("1")
+        else:
+            raise ValueError(f"{field} must be a finite positive decimal")
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be a finite positive decimal") from exc
     if not result.is_finite() or result <= 0:
