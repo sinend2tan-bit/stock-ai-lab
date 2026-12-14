@@ -92,12 +92,18 @@ def reconstruct_point_in_time_ohlcv(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
-        if "AdjustmentFactor" in record and "AdjFactor" in record:
+        if "AdjustmentFactorExact" in record:
+            raw_factor = record["AdjustmentFactorExact"]
+        elif "AdjustmentFactor" in record and "AdjFactor" in record:
             if record["AdjustmentFactor"] != record["AdjFactor"]:
                 raise ValueError(f"record[{index}] has conflicting adjustment factors")
-        raw_factor = record.get("AdjustmentFactor", record.get("AdjFactor"))
-        if raw_factor is None:
-            raw_factor = record.get("AdjustmentFactorExact")
+            raw_factor = record["AdjustmentFactor"]
+        else:
+            raw_factor = record.get("AdjustmentFactor", record.get("AdjFactor"))
+        if isinstance(raw_factor, float):
+            raise ValueError(
+                f"record[{index}].AdjustmentFactor must be exact Decimal/string, not float"
+            )
         factor = _fraction(raw_factor, f"record[{index}].AdjustmentFactor", positive=True)
 
         event_type = record.get("ExRightsType", record.get("ExRT"))
