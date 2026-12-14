@@ -288,3 +288,17 @@ def test_adjustment_factor_exact_rejects_nonfinite_decimal_values():
     for value in (Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1")):
         with pytest.raises(ValueError, match="finite positive decimal"):
             extract_adjustment_events([dict(record, AdjustmentFactor=value)])
+
+
+def test_adjustment_factor_near_one_is_not_rounded_to_unit_event():
+    from decimal import Decimal
+
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = Decimal("1.0000000000000000001")
+    record["ExRT"] = "1"
+
+    event = extract_adjustment_events([record])[0]
+    row = normalize_daily_bars([record])[0]
+
+    assert event["AdjustmentFactorExact"] == "1.0000000000000000001"
+    assert row["AdjustmentFactorExact"] == "1.0000000000000000001"
