@@ -9,13 +9,17 @@ from jquants_lab.raw_payload_vault import (
 )
 
 
-def snapshot(snapshot_id="s0", payload=b'{"data":[1,2,3]}'):
+def snapshot(
+    snapshot_id="s0",
+    payload=b'{"data":[1,2,3]}',
+    endpoint="/v2/equities/bars/daily",
+):
     return create_retrieval_snapshot(
         snapshot_id=snapshot_id,
         request_id="batch-1",
         source="J-Quants",
         api_version="v2",
-        endpoint="/v2/equities/bars/daily",
+        endpoint=endpoint,
         request_params={"from": "2024-01-01", "to": "2024-01-31"},
         page_index=0,
         cursor_in=None,
@@ -81,6 +85,22 @@ def test_vault_read_back_fails_closed_for_missing_snapshot():
 
     with pytest.raises(RawPayloadVaultError, match="not present"):
         vault.read_back(snapshot())
+
+
+def test_vault_read_back_rejects_same_id_with_different_snapshot_metadata():
+    raw = b'{"data":[]}'
+    stored = snapshot(payload=raw)
+    different_identity = snapshot(
+        snapshot_id=stored.snapshot_id,
+        payload=raw,
+        endpoint="/v2/equities/bars/daily/revised",
+    )
+    vault = InMemoryRawPayloadVault()
+    vault.put(stored, raw)
+
+    # Same ID and bytes are insufficient: the request identity must also match.
+    with pytest.raises(RawPayloadVaultError, match="metadata"):
+        vault.read_back(different_identity)
 
 
 def test_vault_read_back_revalidates_the_stored_bytes():
