@@ -24,6 +24,12 @@ def _text(value: Any, field: str) -> str:
         raise ValueError(f"{field} must be a non-empty trimmed string")
     if any(ord(char) < 32 or ord(char) == 127 or ord(char) in (0x2028, 0x2029) for char in value):
         raise ValueError(f"{field} must not contain control or line-separator characters")
+    if any(char.isspace() for char in value):
+        raise ValueError(f"{field} must not contain whitespace")
+    if len(value) > 512:
+        raise ValueError(f"{field} exceeds the 512-character safety limit")
+    if re.search(r"(?i)(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|password|secret|credential)\\s*[:=]", value):
+        raise ValueError(f"{field} must not contain credential-like material")
     return value
 
 
