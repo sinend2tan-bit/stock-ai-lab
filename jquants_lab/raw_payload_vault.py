@@ -14,6 +14,7 @@ from .pit_store import (
     EventObservation,
     RetrievalSnapshot,
     create_event_observation,
+    strict_as_of_observations,
 )
 
 
@@ -171,3 +172,50 @@ def verify_event_observation_payload_binding(
     if derived != observation:
         raise RawPayloadVaultError("observation fields do not match the payload record at its ordinal")
     return True
+
+
+def strict_as_of_observations_from_vault(
+    observations: list[EventObservation],
+    snapshots: list[RetrievalSnapshot],
+    vault: InMemoryRawPayloadVault,
+    *,
+    as_of_utc: str,
+    as_of_date: str,
+) -> dict[str, Any]:
+    """Fail closed unless every page and observation revalidates from vault bytes.
+
+    This is the end-to-end synthetic path. The older strict_as_of_observations
+    schema function remains available for compatibility and does not itself
+    verify payload bytes; callers requiring record-origin checks must use this
+    wrapper with the same in-memory vault that accepted the snapshots.
+    """
+    if not isinstance(vault, InMemoryRawPayloadVault):
+        raise RawPayloadVaultError("vault must be an InMemoryRawPayloadVault")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise RawPayloadVaultError("snapshots must be a non-empty list")
+    by_id: dict[str, RetrievalSnapshot] = {}
+    payloads: dict[str, bytes] = {}
+    for snapshot in snapshots:
+        if not isinstance(snapshot, RetrievalSnapshot) or snapshot.snapshot_id in by_id:
+            raise RawPayloadVaultError("snapshots must have unique valid snapshot ids")
+        by_id[snapshot.snapshot_id] = snapshot
+        raw_payload = vault.read_back(snapshot)
+        _decode_verified_payload(snapshot, raw_payload)
+        payloads[snapshot.snapshot_id] = raw_payload
+    if not isinstance(observations, list):
+        raise RawPayloadVaultError("observations must be a list")
+    for observation in observations:
+        if not isinstance(observation, EventObservation):
+            raise RawPayloadVaultError("every observation must be an EventObservation")
+        snapshot = by_id.get(observation.snapshot_id)
+        if snapshot is None:
+            raise RawPayloadVaultError("observation references a snapshot outside the supplied chain")
+        verify_event_observation_payload_binding(
+            observation, snapshot, payloads[snapshot.snapshot_id]
+        )
+    return strict_as_of_observations(
+        observations,
+        snapshots,
+        as_of_utc=as_of_utc,
+        as_of_date=as_of_date,
+    )
