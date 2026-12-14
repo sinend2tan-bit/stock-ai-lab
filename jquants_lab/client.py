@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal
 import os
 import time
 import threading
@@ -111,6 +112,29 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _decode_json_payload(raw: str) -> Mapping[str, Any]:
+    """Decode JSON while retaining the exact decimal token for AdjFactor only.
+
+    Other decimal-valued fields retain the historical float behavior so this
+    precision fix does not silently change the client-wide numeric contract.
+    """
+    def preserve_factor(value: Any, key: Optional[str] = None) -> Any:
+        if isinstance(value, Decimal):
+            if key in ("AdjFactor", "AdjustmentFactor"):
+                return value
+            return float(value)
+        if isinstance(value, dict):
+            return {name: preserve_factor(item, name) for name, item in value.items()}
+        if isinstance(value, list):
+            return [preserve_factor(item) for item in value]
+        return value
+
+    decoded = json.loads(raw, parse_float=Decimal)
+    if not isinstance(decoded, Mapping):
+        raise ValueError("J-Quants JSON response must be an object")
+    return preserve_factor(decoded)
+
+
 def urllib_transport(
     method: str,
     url: str,
@@ -126,13 +150,13 @@ def urllib_transport(
     try:
         opener = urllib.request.build_opener(_NoRedirectHandler())
         with opener.open(request, timeout=DEFAULT_TIMEOUT_SECONDS) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            payload = _decode_json_payload(response.read().decode("utf-8"))
             return TransportResponse(
                 response.status, payload, dict(response.headers.items())
             )
     except urllib.error.HTTPError as error:
         try:
-            payload = json.loads(error.read().decode("utf-8"))
+            payload = _decode_json_payload(error.read().decode("utf-8"))
         except Exception:
             payload = {}
         error_headers = dict(error.headers.items()) if error.headers else {}
@@ -198,6 +222,20 @@ def _canonical_value(value: Any) -> Any:
     """
     if value is None or isinstance(value, (bool, str)):
         return [type(value).__name__, value]
+    if isinstance(value, Decimal):
+        # Decimal scale is representational: 1.0 and 1.00 are the same
+        # numeric payload for duplicate detection, while Decimal stays
+        # distinct from float, int, and str.
+        if not value.is_finite():
+            return ["decimal_nonfinite", str(value)]
+        sign, digits, exponent = value.as_tuple()
+        digits = list(digits)
+        if not any(digits):
+            return ["decimal", 0, [0], 0]
+        while digits and digits[-1] == 0:
+            digits.pop()
+            exponent += 1
+        return ["decimal", sign, digits, exponent]
     if isinstance(value, int):
         return ["int", value]
     if isinstance(value, float):

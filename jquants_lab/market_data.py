@@ -8,6 +8,7 @@ J-Quantsの調整済み系列は現金配当調整を含まないため、Yahoo 
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
 from datetime import date
 from typing import Any, Mapping, Sequence
 
@@ -38,6 +39,19 @@ def _field_with_alias(
     if canonical_name in record:
         return record[canonical_name]
     return record.get(source_name)
+
+
+def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Decimal:
+    """Return a finite positive Decimal without passing through binary float."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a finite positive decimal")
+    try:
+        result = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a finite positive decimal") from exc
+    if not result.is_finite() or result <= 0:
+        raise ValueError(f"{field} must be a finite positive decimal")
+    return result
 
 
 def extract_adjustment_events(
@@ -90,16 +104,16 @@ def extract_adjustment_events(
             if ex_rights_type is not None:
                 raise ValueError(f"record[{index}] has ExRightsType without AdjustmentFactor")
             raise ValueError(f"record[{index}] is missing AdjustmentFactor")
+        factor_exact = _exact_adjustment_factor(factor_raw)
         factor = _number(factor_raw, "AdjustmentFactor")
-        if factor <= 0:
-            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
-        if factor != 1.0 and ex_rights_type is None:
+        if factor_exact != Decimal("1") and ex_rights_type is None:
             raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
         if ex_rights_type is not None:
             events.append({
                 "Date": day.isoformat(),
                 "Code": code,
                 "AdjustmentFactor": factor,
+                "AdjustmentFactorExact": str(factor_exact),
                 "ExRightsType": ex_rights_type,
             })
 
@@ -181,19 +195,16 @@ def normalize_daily_bars(
         # Validate event metadata before dropping a no-trade OHLCV row.
         # A no-trade row may still carry a corporate-action event, and a
         # missing/invalid factor must not be silently treated as "no event".
-        adjustment_factor = _number(
-            _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index),
-            "AdjustmentFactor",
-        )
-        if adjustment_factor <= 0:
-            raise ValueError(f"record[{index}] has non-positive AdjustmentFactor")
+        factor_raw = _field_with_alias(record, "AdjustmentFactor", "AdjFactor", index)
+        adjustment_factor_exact = _exact_adjustment_factor(factor_raw)
+        adjustment_factor = _number(factor_raw, "AdjustmentFactor")
         ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (
             not isinstance(ex_rights_type, str)
             or ex_rights_type not in EX_RIGHTS_TYPES
         ):
             raise ValueError(f"record[{index}] has invalid ExRightsType")
-        if adjustment_factor != 1.0 and ex_rights_type is None:
+        if adjustment_factor_exact != Decimal("1") and ex_rights_type is None:
             raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
 
         raw_ohlc = [record.get(name) for name in RAW_FIELDS]
@@ -245,6 +256,7 @@ def normalize_daily_bars(
             "Close": close,
             "Volume": volume,
             "AdjustmentFactor": adjustment_factor,
+            "AdjustmentFactorExact": str(adjustment_factor_exact),
             "ExRightsType": ex_rights_type,
             "Provider": "J-Quants",
             "PriceBasis": price_basis,
