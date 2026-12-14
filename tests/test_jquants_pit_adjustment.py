@@ -1,0 +1,126 @@
+"""Synthetic-only tests for point-in-time J-Quants adjustment reconstruction."""
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from jquants_lab.pit_adjustment import reconstruct_point_in_time_ohlcv
+
+
+def bar(day, *, close="100", volume="1000", factor="1", event=None):
+    row = {
+        "Date": day, "Code": "7203",
+        "Open": close, "High": close, "Low": close, "Close": close,
+        "Volume": volume, "AdjFactor": Decimal(factor),
+    }
+    if event is not None:
+        row["ExRT"] = event
+    return row
+
+
+def test_split_factor_applies_only_to_older_rows_and_volume_inversely():
+    records = [
+        bar("2024-01-10", close="980", volume="1100"),
+        bar("2024-01-11", close="480", volume="2400", factor="0.5", event="1"),
+        bar("2024-01-12", close="500", volume="1200"),
+    ]
+    rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-12")
+    oldest, event_day, newest = rows
+    assert oldest["PITClose"] == 490.0
+    assert oldest["PITVolume"] == 2200.0
+    assert oldest["PITPriceCumFactor"] == "1/2"
+    assert oldest["PITVolumeCumFactor"] == "1/2"
+    assert event_day["PITClose"] == 480.0
+    assert newest["PITClose"] == 500.0
+
+
+def test_rights_issue_factor_adjusts_price_but_not_volume():
+    records = [
+        bar("2024-01-10", close="100", volume="1000"),
+        bar("2024-01-11", close="80", volume="2000", factor="0.8", event="3"),
+    ]
+    rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-11")
+    assert rows[0]["PITClose"] == 80.0
+    assert rows[0]["PITVolume"] == 1000.0
+    assert rows[0]["PITPriceCumFactor"] == "4/5"
+    assert rows[0]["PITVolumeCumFactor"] == "1/1"
+
+
+def test_as_of_date_excludes_future_events():
+    records = [
+        bar("2024-01-10", close="100", volume="1000"),
+        bar("2024-01-11", close="50", volume="2000", factor="0.5", event="1"),
+    ]
+    rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-10")
+    assert len(rows) == 1
+    assert rows[0]["PITClose"] == 100.0
+    assert rows[0]["PITVolume"] == 1000.0
+
+
+def test_multiple_events_accumulate_independently_for_price_and_volume():
+    records = [
+        bar("2024-01-10", close="100", volume="1000"),
+        bar("2024-01-11", close="50", volume="2000", factor="0.5", event="1"),
+        bar("2024-01-12", close="40", volume="2500", factor="0.8", event="2"),
+    ]
+    rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-12")
+    assert rows[0]["PITClose"] == 40.0
+    assert rows[0]["PITVolume"] == 2500.0
+    assert rows[0]["PITPriceCumFactor"] == "2/5"
+    assert rows[0]["PITVolumeCumFactor"] == "2/5"
+    assert rows[1]["PITClose"] == 40.0
+    assert rows[1]["PITVolume"] == 2500.0
+
+
+def test_no_trade_event_row_still_adjusts_older_bars():
+    event = {
+        "Date": "2024-01-11", "Code": "7203",
+        "Open": None, "High": None, "Low": None, "Close": None,
+        "Volume": None, "AdjFactor": Decimal("0.5"), "ExRT": "1",
+    }
+    rows = reconstruct_point_in_time_ohlcv(
+        [bar("2024-01-10"), event], as_of_date="2024-01-11"
+    )
+    assert len(rows) == 1
+    assert rows[0]["PITClose"] == 50.0
+
+
+def test_rounding_is_half_up_only_at_the_final_result():
+    records = [bar("2024-01-10", close="1.05", volume="1.05")]
+    rows = reconstruct_point_in_time_ohlcv(records, as_of_date="2024-01-10")
+    assert rows[0]["PITClose"] == 1.1
+    assert rows[0]["PITVolume"] == 1.1
+
+
+def test_exact_decimal_factor_is_used_not_float_compatibility_value():
+    record = bar("2024-01-10", close="10")
+    record["AdjustmentFactor"] = 0.12345678901234568
+    record["AdjustmentFactorExact"] = "0.12345678901234567890123456789"
+    rows = reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-10")
+    assert rows[0]["PITPriceCumFactor"] == "1/1"
+    assert rows[0]["PITClose"] == 10.0
+
+
+@pytest.mark.parametrize("bad", [None, Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1")])
+def test_invalid_adjustment_factors_fail_closed(bad):
+    record = bar("2024-01-10")
+    record["AdjFactor"] = bad
+    with pytest.raises(ValueError, match="AdjustmentFactor"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-10")
+
+
+def test_non_unit_factor_requires_valid_event_type():
+    record = bar("2024-01-10", factor="0.5")
+    with pytest.raises(ValueError, match="without ExRightsType"):
+        reconstruct_point_in_time_ohlcv([record], as_of_date="2024-01-10")
+
+
+def test_duplicate_code_date_and_rows_after_as_of_are_rejected():
+    record = bar("2024-01-10")
+    with pytest.raises(ValueError, match="duplicate"):
+        reconstruct_point_in_time_ohlcv([record, dict(record)], as_of_date="2024-01-10")
+    with pytest.raises(ValueError, match="later than as_of_date"):
+        reconstruct_point_in_time_ohlcv([bar("2024-01-11")], as_of_date="2024-01-10")
