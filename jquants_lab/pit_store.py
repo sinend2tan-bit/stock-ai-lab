@@ -19,13 +19,13 @@ _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
 
 
 def _text(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"{field} must be a non-empty trimmed string")
     return value
 
 
 def _utc(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not value:
+    if type(value) is not str or not value:
         raise ValueError(f"{field} must be an ISO-8601 UTC timestamp")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -73,23 +73,25 @@ class RetrievalSnapshot:
     parser_version: str
 
     def __post_init__(self) -> None:
+        if type(self) is not RetrievalSnapshot:
+            raise ValueError("snapshot must use the exact RetrievalSnapshot type")
         for key in ("snapshot_id", "request_id", "source", "api_version",
                     "endpoint", "request_fingerprint", "parser_version"):
             _text(getattr(self, key), key)
         if type(self.page_index) is not int or self.page_index < 0:
             raise ValueError("page_index must be a non-negative integer")
-        if self.cursor_in is not None and (not isinstance(self.cursor_in, str) or not self.cursor_in):
+        if self.cursor_in is not None and (type(self.cursor_in) is not str or not self.cursor_in):
             raise ValueError("cursor_in must be a non-empty string or None")
-        if self.cursor_out is not None and (not isinstance(self.cursor_out, str) or not self.cursor_out):
+        if self.cursor_out is not None and (type(self.cursor_out) is not str or not self.cursor_out):
             raise ValueError("cursor_out must be a non-empty string or None")
         if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
             raise ValueError("endpoint must be a path without query strings or fragments")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
         if type(self.http_status) is not int or not 200 <= self.http_status <= 299:
             raise ValueError("http_status must be a successful 2xx response")
-        if type(self.raw_payload_bytes) is not int or self.raw_payload_bytes <= 0:
-            raise ValueError("raw_payload_bytes must be a positive integer")
-        if (not isinstance(self.raw_payload_sha256, str)
+        if type(self.raw_payload_bytes) is not int or self.raw_payload_bytes < 0:
+            raise ValueError("raw_payload_bytes must be a non-negative integer")
+        if (type(self.raw_payload_sha256) is not str
                 or len(self.raw_payload_sha256) != 64
                 or any(ch not in "0123456789abcdef" for ch in self.raw_payload_sha256)):
             raise ValueError("raw_payload_sha256 must be lowercase SHA-256 hex")
@@ -125,8 +127,8 @@ def create_retrieval_snapshot(
         [source, api_version, endpoint, params], ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
-    if type(raw_payload) is not bytes or not raw_payload:
-        raise ValueError("raw_payload must be non-empty bytes")
+    if type(raw_payload) is not bytes:
+        raise ValueError("raw_payload must be bytes")
     return RetrievalSnapshot(
         snapshot_id=snapshot_id, request_id=request_id, source=source,
         api_version=api_version, endpoint=endpoint, request_params_json=params,
@@ -154,6 +156,8 @@ class EventObservation:
     payload_sha256: str
 
     def __post_init__(self) -> None:
+        if type(self) is not EventObservation:
+            raise ValueError("observation must use the exact EventObservation type")
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
         factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
@@ -174,6 +178,8 @@ class EventObservation:
             raise ValueError("effective_date must be YYYY-MM-DD")
         if self.ex_rights_type not in {"1", "2", "3"}:
             raise ValueError("ex_rights_type must be 1, 2, or 3")
+        if type(self.availability_state) is not str:
+            raise ValueError("availability_state must be a string")
         if self.availability_state == "known":
             if self.source_available_at_utc is None:
                 raise ValueError("known availability requires source_available_at_utc")
@@ -184,7 +190,7 @@ class EventObservation:
                 raise ValueError("unknown availability must not claim a source timestamp or evidence")
         else:
             raise ValueError("availability_state must be known or unknown")
-        if (not isinstance(self.payload_sha256, str) or len(self.payload_sha256) != 64
+        if (type(self.payload_sha256) is not str or len(self.payload_sha256) != 64
                 or any(ch not in "0123456789abcdef" for ch in self.payload_sha256)):
             raise ValueError("payload_sha256 must be lowercase SHA-256 hex")
 
@@ -196,8 +202,8 @@ def create_event_observation(
     source_available_at_utc: str | None = None,
     availability_evidence_ref: str | None = None,
 ) -> EventObservation:
-    if not isinstance(snapshot, RetrievalSnapshot):
-        raise ValueError("snapshot must be a RetrievalSnapshot")
+    if type(snapshot) is not RetrievalSnapshot:
+        raise ValueError("snapshot must use the exact RetrievalSnapshot type")
     if availability_state == "known":
         available = datetime.fromisoformat(
             _utc(source_available_at_utc, "source_available_at_utc").replace("Z", "+00:00")
@@ -222,7 +228,7 @@ def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
     if isinstance(snapshots, (str, bytes)) or not isinstance(snapshots, Sequence) or not snapshots:
         raise ValueError("snapshots must be a non-empty sequence")
     pages = list(snapshots)
-    if any(not isinstance(item, RetrievalSnapshot) for item in pages):
+    if any(type(item) is not RetrievalSnapshot for item in pages):
         raise ValueError("every snapshot must be a RetrievalSnapshot")
     pages.sort(key=lambda item: item.page_index)
     first = pages[0]
@@ -276,7 +282,7 @@ def strict_as_of_observations(
         raise ValueError("as_of_date must match the UTC date of as_of_utc")
     by_id: dict[str, RetrievalSnapshot] = {}
     for snapshot in snapshots:
-        if not isinstance(snapshot, RetrievalSnapshot) or snapshot.snapshot_id in by_id:
+        if type(snapshot) is not RetrievalSnapshot or snapshot.snapshot_id in by_id:
             raise ValueError("snapshots must have unique valid snapshot ids")
         by_id[snapshot.snapshot_id] = snapshot
     selected: list[EventObservation] = []
@@ -289,7 +295,7 @@ def strict_as_of_observations(
     except ValueError:
         pagination_complete = False
     for index, item in enumerate(observations):
-        if not isinstance(item, EventObservation):
+        if type(item) is not EventObservation:
             raise ValueError(f"observation[{index}] must be an EventObservation")
         snapshot = by_id.get(item.snapshot_id)
         if snapshot is None:
@@ -331,12 +337,12 @@ def strict_as_of_observations(
 
 
 def serialize_snapshot(snapshot: RetrievalSnapshot) -> str:
-    if not isinstance(snapshot, RetrievalSnapshot):
-        raise ValueError("snapshot must be a RetrievalSnapshot")
+    if type(snapshot) is not RetrievalSnapshot:
+        raise ValueError("snapshot must use the exact RetrievalSnapshot type")
     return json.dumps(asdict(snapshot), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def serialize_observation(observation: EventObservation) -> str:
-    if not isinstance(observation, EventObservation):
-        raise ValueError("observation must be an EventObservation")
+    if type(observation) is not EventObservation:
+        raise ValueError("observation must use the exact EventObservation type")
     return json.dumps(asdict(observation), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
