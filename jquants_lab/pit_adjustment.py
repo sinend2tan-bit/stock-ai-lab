@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+import math
 from typing import Any, Mapping, Sequence
 
 _EVENT_TYPES = {"1", "2", "3"}
@@ -66,7 +67,13 @@ def _round_half_up_tenth(value: Fraction) -> float:
     quotient, remainder = divmod(scaled.numerator, scaled.denominator)
     if remainder * 2 >= scaled.denominator:
         quotient += 1
-    return quotient / 10.0
+    try:
+        rounded = quotient / 10.0
+    except OverflowError as exc:
+        raise ValueError("rounded output exceeds finite float range") from exc
+    if not math.isfinite(rounded):
+        raise ValueError("rounded output exceeds finite float range")
+    return rounded
 
 
 def reconstruct_point_in_time_ohlcv(
