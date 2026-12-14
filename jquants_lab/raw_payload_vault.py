@@ -204,9 +204,14 @@ def strict_as_of_observations_from_vault(
         payloads[snapshot.snapshot_id] = raw_payload
     if not isinstance(observations, list):
         raise RawPayloadVaultError("observations must be a list")
+    seen_records: set[tuple[str, int]] = set()
     for observation in observations:
         if not isinstance(observation, EventObservation):
             raise RawPayloadVaultError("every observation must be an EventObservation")
+        record_key = (observation.snapshot_id, observation.record_ordinal)
+        if record_key in seen_records:
+            raise RawPayloadVaultError("duplicate observation for the same snapshot record ordinal")
+        seen_records.add(record_key)
         snapshot = by_id.get(observation.snapshot_id)
         if snapshot is None:
             raise RawPayloadVaultError("observation references a snapshot outside the supplied chain")
