@@ -5,6 +5,7 @@
 """
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from jquants_lab.client import (
     TransportResponse,
     _NoRedirectHandler,
     _extract_records,
+    _decode_json_payload,
     dedupe_records,
 )
 from jquants_lab.synthetic import make_daily_bars
@@ -894,3 +896,23 @@ def test_dedupe_records_rejects_invalid_inputs():
     ]:
         with pytest.raises(ValueError):
             dedupe_records(records, key_fields)
+
+
+
+def test_json_decoder_preserves_only_adjustment_factor_decimal_tokens():
+    body = _decode_json_payload(
+        '{"data":[{"AdjFactor":0.12345678901234567890123456789,'
+        '"O":123.45,"Vo":1000,"AdjustmentFactor":1.0000000000000000001}]}'
+    )
+    row = body["data"][0]
+    assert row["AdjFactor"] == Decimal("0.12345678901234567890123456789")
+    assert row["AdjustmentFactor"] == Decimal("1.0000000000000000001")
+    assert row["O"] == 123.45
+    assert isinstance(row["O"], float)
+    assert row["Vo"] == 1000
+    assert isinstance(row["Vo"], int)
+
+
+def test_json_decoder_rejects_non_object_top_level_payload():
+    with pytest.raises(ValueError, match="must be an object"):
+        _decode_json_payload('[{"AdjFactor":0.5}]')

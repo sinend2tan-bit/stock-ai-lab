@@ -262,3 +262,29 @@ def test_normalize_daily_bars_with_events_accepts_tuple_input():
     bars, events = normalize_daily_bars_with_events(records)
     assert len(bars) == 1
     assert events == []
+
+
+
+def test_adjustment_factor_exact_decimal_survives_float_compatibility_field():
+    from decimal import Decimal
+
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = Decimal("0.12345678901234567890123456789")
+    record["ExRT"] = "1"
+
+    event = extract_adjustment_events([record])[0]
+    row = normalize_daily_bars([record])[0]
+
+    assert event["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
+    assert row["AdjustmentFactorExact"] == "0.12345678901234567890123456789"
+    assert isinstance(event["AdjustmentFactor"], float)
+    assert event["AdjustmentFactor"] != float(Decimal(event["AdjustmentFactorExact"]))
+
+
+def test_adjustment_factor_exact_rejects_nonfinite_decimal_values():
+    from decimal import Decimal
+
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    for value in (Decimal("NaN"), Decimal("Infinity"), Decimal("0"), Decimal("-0.1")):
+        with pytest.raises(ValueError, match="finite positive decimal"):
+            extract_adjustment_events([dict(record, AdjustmentFactor=value)])
