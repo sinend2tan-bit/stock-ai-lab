@@ -3,7 +3,11 @@ from dataclasses import replace
 
 import pytest
 
-from jquants_lab.pit_store import create_retrieval_snapshot
+from jquants_lab.pit_store import (
+    EventObservation,
+    RetrievalSnapshot,
+    create_retrieval_snapshot,
+)
 from jquants_lab.raw_payload_vault import (
     InMemoryRawPayloadVault,
     RawPayloadVaultError,
@@ -65,14 +69,66 @@ def test_vault_rejects_wrong_digest_before_storage():
         vault.put(snap, b'{"data":[2]}')
 
 
-def test_vault_rejects_empty_or_mutable_payload_input():
+def test_vault_rejects_mutable_payload_input():
     snap = snapshot()
     vault = InMemoryRawPayloadVault()
 
     with pytest.raises(RawPayloadVaultError, match="immutable bytes"):
-        vault.put(snap, bytearray(b"{}"))
-    with pytest.raises(RawPayloadVaultError, match="immutable bytes"):
-        vault.put(snap, b"")
+        vault.put(snap, bytearray(b'{"data":[1,2,3]}'))
+
+
+def test_vault_accepts_empty_payload_and_reads_back_exact_bytes():
+    snap = snapshot(payload=b"")
+    vault = InMemoryRawPayloadVault()
+
+    assert vault.put(snap, b"") == hashlib.sha256(b"").hexdigest()
+    assert vault.read_back(snap) == b""
+
+
+def test_parser_rejects_empty_payload_as_invalid_json():
+    snap = snapshot(payload=b"")
+
+    with pytest.raises(RawPayloadVaultError, match="not valid UTF-8 JSON"):
+        derive_event_observation(snap, b"", record_ordinal=0)
+
+
+def test_retrieval_snapshot_rejects_subclass_eq_hash_spoofing():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+
+    class ForgedSnapshot(RetrievalSnapshot):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash("forged")
+
+    with pytest.raises(ValueError, match="exact RetrievalSnapshot"):
+        ForgedSnapshot(**snap.__dict__)
+
+
+def test_event_observation_rejects_subclass_eq_hash_spoofing():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    class ForgedObservation(EventObservation):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash("forged")
+
+    with pytest.raises(ValueError, match="exact EventObservation"):
+        ForgedObservation(**observation.__dict__)
+
+
+def test_snapshot_fields_reject_string_subclass_values():
+    class ForgedString(str):
+        pass
+
+    with pytest.raises(ValueError, match="snapshot_id"):
+        snapshot(snapshot_id=ForgedString("s0"))
 
 
 def test_vault_does_not_allow_snapshot_id_replacement():
