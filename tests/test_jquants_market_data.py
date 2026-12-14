@@ -327,3 +327,19 @@ def test_adjustment_factor_exact_accepts_only_builtin_unit_float_compatibility()
     record["AdjustmentFactor"] = FloatSubclass(1.0)
     with pytest.raises(ValueError, match="finite positive decimal"):
         extract_adjustment_events([record])
+
+
+@pytest.mark.parametrize(
+    "factor, expected",
+    [(2, "2"), ("0.125", "0.125")],
+)
+def test_adjustment_factor_exact_accepts_validated_integer_and_decimal_string(factor, expected):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = factor
+    record["ExRT"] = "1"
+
+    event = extract_adjustment_events([record])[0]
+    row = normalize_daily_bars([record])[0]
+
+    assert event["AdjustmentFactorExact"] == expected
+    assert row["AdjustmentFactorExact"] == expected
