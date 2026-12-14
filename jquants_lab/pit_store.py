@@ -1,0 +1,308 @@
+"""Pure, synthetic-only PIT retrieval provenance schemas.
+
+No network, credentials, filesystem, persistence, or production integration.
+Provider availability timestamps and provider-level historical completeness
+must be supplied as evidence; this module never infers them from retrieval time.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import math
+from typing import Any, Mapping, Sequence
+
+_SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
+                "access_token", "refresh_token", "secret", "password", "credential"}
+
+
+def _text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(f"{field} must be a non-empty trimmed string")
+    return value
+
+
+def _utc(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be an ISO-8601 UTC timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{field} must be an ISO-8601 UTC timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed):
+        raise ValueError(f"{field} must be timezone-aware UTC")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _params_json(params: Mapping[str, Any]) -> str:
+    if not isinstance(params, Mapping):
+        raise ValueError("request_params must be a mapping")
+    clean: dict[str, Any] = {}
+    for key, value in params.items():
+        name = _text(key, "request_params key")
+        lowered = name.lower()
+        if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
+            raise ValueError("request_params must not contain credentials or secrets")
+        if value is None or type(value) in (str, int, bool):
+            clean[name] = value
+        elif type(value) is float and math.isfinite(value):
+            clean[name] = value
+        else:
+            raise ValueError(f"request_params[{name!r}] must be a JSON scalar")
+    return json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+@dataclass(frozen=True)
+class RetrievalSnapshot:
+    snapshot_id: str
+    request_id: str
+    source: str
+    api_version: str
+    endpoint: str
+    request_params_json: str
+    request_fingerprint: str
+    page_index: int
+    cursor_in: str | None
+    cursor_out: str | None
+    retrieved_at_utc: str
+    http_status: int
+    raw_payload_bytes: int
+    raw_payload_sha256: str
+    parser_version: str
+
+    def __post_init__(self) -> None:
+        for key in ("snapshot_id", "request_id", "source", "api_version",
+                    "endpoint", "request_fingerprint", "parser_version"):
+            _text(getattr(self, key), key)
+        if type(self.page_index) is not int or self.page_index < 0:
+            raise ValueError("page_index must be a non-negative integer")
+        if self.cursor_in is not None and (not isinstance(self.cursor_in, str) or not self.cursor_in):
+            raise ValueError("cursor_in must be a non-empty string or None")
+        if self.cursor_out is not None and (not isinstance(self.cursor_out, str) or not self.cursor_out):
+            raise ValueError("cursor_out must be a non-empty string or None")
+        if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
+            raise ValueError("endpoint must be a path without query strings or fragments")
+        _utc(self.retrieved_at_utc, "retrieved_at_utc")
+        if type(self.http_status) is not int or not 200 <= self.http_status <= 299:
+            raise ValueError("http_status must be a successful 2xx response")
+        if type(self.raw_payload_bytes) is not int or self.raw_payload_bytes <= 0:
+            raise ValueError("raw_payload_bytes must be a positive integer")
+        if (not isinstance(self.raw_payload_sha256, str)
+                or len(self.raw_payload_sha256) != 64
+                or any(ch not in "0123456789abcdef" for ch in self.raw_payload_sha256)):
+            raise ValueError("raw_payload_sha256 must be lowercase SHA-256 hex")
+        try:
+            parsed_params = json.loads(self.request_params_json)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("request_params_json must be canonical JSON") from exc
+        if _params_json(parsed_params) != self.request_params_json:
+            raise ValueError("request_params_json must be canonical JSON")
+        expected = hashlib.sha256(json.dumps(
+            [self.source, self.api_version, self.endpoint, self.request_params_json],
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        if self.request_fingerprint != expected:
+            raise ValueError("request_fingerprint does not match request identity")
+
+
+def create_retrieval_snapshot(
+    *, snapshot_id: str, request_id: str, source: str, api_version: str,
+    endpoint: str, request_params: Mapping[str, Any], page_index: int,
+    cursor_in: str | None, cursor_out: str | None, retrieved_at_utc: str,
+    http_status: int, raw_payload: bytes, parser_version: str,
+) -> RetrievalSnapshot:
+    """Create metadata for one immutable response page; raw bytes remain caller-owned."""
+    for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
+                        ("source", source), ("api_version", api_version),
+                        ("endpoint", endpoint), ("parser_version", parser_version)):
+        _text(value, name)
+    if not endpoint.startswith("/") or "?" in endpoint or "#" in endpoint:
+        raise ValueError("endpoint must be a path without query strings or fragments")
+    params = _params_json(request_params)
+    fingerprint = hashlib.sha256(json.dumps(
+        [source, api_version, endpoint, params], ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    if type(raw_payload) is not bytes or not raw_payload:
+        raise ValueError("raw_payload must be non-empty bytes")
+    return RetrievalSnapshot(
+        snapshot_id=snapshot_id, request_id=request_id, source=source,
+        api_version=api_version, endpoint=endpoint, request_params_json=params,
+        request_fingerprint=fingerprint, page_index=page_index,
+        cursor_in=cursor_in, cursor_out=cursor_out,
+        retrieved_at_utc=_utc(retrieved_at_utc, "retrieved_at_utc"),
+        http_status=http_status, raw_payload_bytes=len(raw_payload),
+        raw_payload_sha256=hashlib.sha256(raw_payload).hexdigest(),
+        parser_version=parser_version,
+    )
+
+
+@dataclass(frozen=True)
+class EventObservation:
+    snapshot_id: str
+    record_ordinal: int
+    code: str
+    effective_date: str
+    ex_rights_type: str
+    adjustment_factor_token: str
+    availability_state: str
+    source_available_at_utc: str | None
+    parser_version: str
+    payload_sha256: str
+
+    def __post_init__(self) -> None:
+        _text(self.snapshot_id, "snapshot_id")
+        _text(self.code, "code")
+        factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
+        try:
+            factor = Decimal(factor_token)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("adjustment_factor_token must be a positive finite decimal token") from exc
+        if not factor.is_finite() or factor <= 0:
+            raise ValueError("adjustment_factor_token must be a positive finite decimal token")
+        _text(self.parser_version, "parser_version")
+        if type(self.record_ordinal) is not int or self.record_ordinal < 0:
+            raise ValueError("record_ordinal must be a non-negative integer")
+        try:
+            day = date.fromisoformat(_text(self.effective_date, "effective_date"))
+        except ValueError as exc:
+            raise ValueError("effective_date must be YYYY-MM-DD") from exc
+        if day.isoformat() != self.effective_date:
+            raise ValueError("effective_date must be YYYY-MM-DD")
+        if self.ex_rights_type not in {"1", "2", "3"}:
+            raise ValueError("ex_rights_type must be 1, 2, or 3")
+        if self.availability_state == "known":
+            if self.source_available_at_utc is None:
+                raise ValueError("known availability requires source_available_at_utc")
+            _utc(self.source_available_at_utc, "source_available_at_utc")
+        elif self.availability_state == "unknown":
+            if self.source_available_at_utc is not None:
+                raise ValueError("unknown availability must not claim a source timestamp")
+        else:
+            raise ValueError("availability_state must be known or unknown")
+        if (not isinstance(self.payload_sha256, str) or len(self.payload_sha256) != 64
+                or any(ch not in "0123456789abcdef" for ch in self.payload_sha256)):
+            raise ValueError("payload_sha256 must be lowercase SHA-256 hex")
+
+
+def create_event_observation(
+    *, snapshot: RetrievalSnapshot, record_ordinal: int, code: str,
+    effective_date: str, ex_rights_type: str, adjustment_factor_token: str,
+    availability_state: str = "unknown",
+    source_available_at_utc: str | None = None,
+) -> EventObservation:
+    if not isinstance(snapshot, RetrievalSnapshot):
+        raise ValueError("snapshot must be a RetrievalSnapshot")
+    return EventObservation(
+        snapshot_id=snapshot.snapshot_id, record_ordinal=record_ordinal,
+        code=code, effective_date=effective_date, ex_rights_type=ex_rights_type,
+        adjustment_factor_token=adjustment_factor_token,
+        availability_state=availability_state,
+        source_available_at_utc=source_available_at_utc,
+        parser_version=snapshot.parser_version,
+        payload_sha256=snapshot.raw_payload_sha256,
+    )
+
+
+def validate_snapshot_chain(snapshots: Sequence[RetrievalSnapshot]) -> bool:
+    """Validate one complete, contiguous pagination chain for one request."""
+    if isinstance(snapshots, (str, bytes)) or not isinstance(snapshots, Sequence) or not snapshots:
+        raise ValueError("snapshots must be a non-empty sequence")
+    pages = list(snapshots)
+    if any(not isinstance(item, RetrievalSnapshot) for item in pages):
+        raise ValueError("every snapshot must be a RetrievalSnapshot")
+    pages.sort(key=lambda item: item.page_index)
+    first = pages[0]
+    if first.page_index != 0 or first.cursor_in is not None:
+        raise ValueError("snapshot chain must begin at page 0 without an input cursor")
+    seen: set[str] = set()
+    for index, item in enumerate(pages):
+        if item.snapshot_id in seen:
+            raise ValueError("duplicate snapshot_id")
+        seen.add(item.snapshot_id)
+        if any(getattr(item, key) != getattr(first, key) for key in
+               ("request_id", "request_fingerprint", "source", "api_version", "endpoint", "parser_version")):
+            raise ValueError("snapshot chain mixes distinct retrieval requests or parsers")
+        if item.page_index != index:
+            raise ValueError("snapshot chain has a missing or duplicate page index")
+        if index < len(pages) - 1:
+            if item.cursor_out is None or pages[index + 1].cursor_in != item.cursor_out:
+                raise ValueError("snapshot pagination cursor lineage is broken")
+        elif item.cursor_out is not None:
+            raise ValueError("snapshot chain is incomplete: final page has a next cursor")
+    return True
+
+
+def strict_as_of_observations(
+    observations: Sequence[EventObservation], snapshots: Sequence[RetrievalSnapshot],
+    *, as_of_utc: str, as_of_date: str,
+) -> dict[str, Any]:
+    """Exclude observations not proven retrievable and source-available by cutoff."""
+    cutoff = datetime.fromisoformat(_utc(as_of_utc, "as_of_utc").replace("Z", "+00:00"))
+    try:
+        cutoff_day = date.fromisoformat(_text(as_of_date, "as_of_date"))
+    except ValueError as exc:
+        raise ValueError("as_of_date must be YYYY-MM-DD") from exc
+    if cutoff_day.isoformat() != as_of_date:
+        raise ValueError("as_of_date must be YYYY-MM-DD")
+    if cutoff.date() != cutoff_day:
+        raise ValueError("as_of_date must match the UTC date of as_of_utc")
+    by_id: dict[str, RetrievalSnapshot] = {}
+    for snapshot in snapshots:
+        if not isinstance(snapshot, RetrievalSnapshot) or snapshot.snapshot_id in by_id:
+            raise ValueError("snapshots must have unique valid snapshot ids")
+        by_id[snapshot.snapshot_id] = snapshot
+    selected: list[EventObservation] = []
+    excluded: list[dict[str, Any]] = []
+    for index, item in enumerate(observations):
+        if not isinstance(item, EventObservation):
+            raise ValueError(f"observation[{index}] must be an EventObservation")
+        snapshot = by_id.get(item.snapshot_id)
+        if snapshot is None:
+            raise ValueError(f"observation[{index}] references an unknown snapshot")
+        if item.payload_sha256 != snapshot.raw_payload_sha256 or item.parser_version != snapshot.parser_version:
+            raise ValueError(f"observation[{index}] provenance does not match its snapshot")
+        if datetime.fromisoformat(snapshot.retrieved_at_utc.replace("Z", "+00:00")) > cutoff:
+            reason = "retrieved_after_cutoff"
+        elif item.effective_date > as_of_date:
+            reason = "effective_after_cutoff"
+        elif item.availability_state != "known":
+            reason = "source_availability_unknown"
+        elif datetime.fromisoformat(item.source_available_at_utc.replace("Z", "+00:00")) > cutoff:
+            reason = "source_available_after_cutoff"
+        else:
+            selected.append(item)
+            continue
+        excluded.append({"record_ordinal": item.record_ordinal, "reason": reason})
+    try:
+        pagination_complete = validate_snapshot_chain(snapshots) and all(
+            datetime.fromisoformat(item.retrieved_at_utc.replace("Z", "+00:00")) <= cutoff
+            for item in snapshots
+        )
+    except ValueError:
+        pagination_complete = False
+    return {
+        "observations": [asdict(item) for item in selected],
+        "excluded": excluded,
+        "pagination_complete": pagination_complete,
+        "provider_coverage": "unknown",
+        "coverage_note": (
+            "pagination chain is contiguous; provider-level historical completeness and revision availability remain unproven"
+            if pagination_complete else
+            "pagination chain is incomplete or includes pages retrieved after cutoff"
+        ),
+    }
+
+
+def serialize_snapshot(snapshot: RetrievalSnapshot) -> str:
+    if not isinstance(snapshot, RetrievalSnapshot):
+        raise ValueError("snapshot must be a RetrievalSnapshot")
+    return json.dumps(asdict(snapshot), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def serialize_observation(observation: EventObservation) -> str:
+    if not isinstance(observation, EventObservation):
+        raise ValueError("observation must be an EventObservation")
+    return json.dumps(asdict(observation), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
