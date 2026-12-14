@@ -457,9 +457,9 @@ def test_parser_converts_excessive_json_nesting_to_vault_error():
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("snapshot_id", "snap-1\\nsecret=leak"),
-        ("request_id", "request-1\\nsecret=leak"),
-        ("parser_version", "parser-1\\nsecret=leak"),
+        ("snapshot_id", "snap-1\nsecret=leak"),
+        ("request_id", "request-1\nsecret=leak"),
+        ("parser_version", "parser-1\nsecret=leak"),
     ],
 )
 def test_snapshot_identifiers_reject_control_characters(field, value):
@@ -484,11 +484,11 @@ def test_snapshot_identifiers_reject_control_characters(field, value):
 def test_snapshot_cursor_rejects_control_characters():
     raw = b'{"data":[]}'
     with pytest.raises(ValueError, match="cursor_out"):
-        snapshot(payload=raw, cursor_out="next\\nsecret=leak")
+        snapshot(payload=raw, cursor_out="next\nsecret=leak")
 
 
 def test_parser_rejects_code_with_log_injection_text():
-    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)
 
     with pytest.raises(ValueError, match="canonical 4- or 5-digit"):
@@ -519,5 +519,5 @@ def test_parser_rejects_availability_evidence_reference_with_newline():
             record_ordinal=0,
             availability_state="known",
             source_available_at_utc="2024-01-01T00:00:00Z",
-            availability_evidence_ref="evidence\\nsecret=leak",
+            availability_evidence_ref="evidence\nsecret=leak",
         )
