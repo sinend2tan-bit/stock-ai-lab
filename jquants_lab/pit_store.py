@@ -42,7 +42,8 @@ def _params_json(params: Mapping[str, Any]) -> str:
     clean: dict[str, Any] = {}
     for key, value in params.items():
         name = _text(key, "request_params key")
-        if name.lower() in _SECRET_KEYS:
+        lowered = name.lower()
+        if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
             raise ValueError("request_params must not contain credentials or secrets")
         if value is None or type(value) in (str, int, bool):
             clean[name] = value
@@ -81,6 +82,8 @@ class RetrievalSnapshot:
             raise ValueError("cursor_in must be a non-empty string or None")
         if self.cursor_out is not None and (not isinstance(self.cursor_out, str) or not self.cursor_out):
             raise ValueError("cursor_out must be a non-empty string or None")
+        if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
+            raise ValueError("endpoint must be a path without query strings or fragments")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
         if type(self.http_status) is not int or not 200 <= self.http_status <= 299:
             raise ValueError("http_status must be a successful 2xx response")
