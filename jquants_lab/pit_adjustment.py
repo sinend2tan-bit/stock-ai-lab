@@ -115,30 +115,47 @@ def reconstruct_point_in_time_ohlcv(
             raise ValueError(f"duplicate daily bar: {key}")
         seen.add(key)
 
-        raw_aliases = [record[name] for name in ("AdjustmentFactor", "AdjFactor")
-                       if name in record and record[name] is not None]
-        if "AdjustmentFactorExact" not in record and len(raw_aliases) == 2:
-            if isinstance(raw_aliases[0], float) or isinstance(raw_aliases[1], float):
-                if raw_aliases[0] is not raw_aliases[1] and raw_aliases[0] != raw_aliases[1]:
-                    raise ValueError(f"record[{index}] has conflicting adjustment factors")
-            elif _decimal(raw_aliases[0], f"record[{index}].AdjustmentFactor") != _decimal(
-                raw_aliases[1], f"record[{index}].AdjFactor"
-            ):
-                raise ValueError(f"record[{index}] has conflicting adjustment factors")
+        aliases = [(name, record[name]) for name in ("AdjustmentFactor", "AdjFactor")
+                   if name in record and record[name] is not None]
+
+        def check_aliases(exact_decimal: Decimal, *, exact_field: bool) -> None:
+            for alias_name, alias in aliases:
+                if isinstance(alias, float):
+                    # A float alias is only a lossy compatibility
+                    # representation: it must be finite and exactly the
+                    # float rounding of the exact factor.
+                    if not math.isfinite(alias) or alias != float(exact_decimal):
+                        label = "exact and " if exact_field else ""
+                        raise ValueError(
+                            f"record[{index}] has conflicting {label}{alias_name} factors"
+                        )
+                elif _decimal(alias, f"record[{index}].{alias_name}", positive=True) != exact_decimal:
+                    label = "exact and " if exact_field else ""
+                    raise ValueError(
+                        f"record[{index}] has conflicting {label}{alias_name} factors"
+                    )
 
         if "AdjustmentFactorExact" in record:
             exact_value = record["AdjustmentFactorExact"]
+            if isinstance(exact_value, float):
+                raise ValueError(
+                    f"record[{index}].AdjustmentFactorExact must be exact Decimal/string, not float"
+                )
             exact_decimal = _decimal(exact_value, f"record[{index}].AdjustmentFactorExact", positive=True)
-            for alias_name in ("AdjustmentFactor", "AdjFactor"):
-                alias = record.get(alias_name)
-                # A float is the documented compatibility representation and
-                # cannot be compared without reintroducing binary rounding.
-                if alias is not None and not isinstance(alias, float):
-                    if _decimal(alias, f"record[{index}].{alias_name}", positive=True) != exact_decimal:
-                        raise ValueError(f"record[{index}] has conflicting exact and {alias_name} factors")
+            check_aliases(exact_decimal, exact_field=True)
             raw_factor = exact_decimal
-        elif raw_aliases:
-            raw_factor = raw_aliases[0]
+        elif aliases:
+            non_float = [value for _, value in aliases if not isinstance(value, float)]
+            if non_float:
+                # Prefer the exact representation regardless of alias order;
+                # a float alias is validated as its lossy rounding.
+                exact_decimal = _decimal(
+                    non_float[0], f"record[{index}].AdjustmentFactor", positive=True
+                )
+                check_aliases(exact_decimal, exact_field=False)
+                raw_factor = exact_decimal
+            else:
+                raw_factor = aliases[0][1]
         else:
             raw_factor = None
         if isinstance(raw_factor, float):
