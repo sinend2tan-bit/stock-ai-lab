@@ -42,11 +42,28 @@ def _field_with_alias(
 
 
 def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Decimal:
-    """Return a finite positive Decimal without passing through binary float."""
+    """Return a finite positive Decimal from an explicitly exact input type.
+
+    Decimal values, built-in integers, and unpadded decimal strings are exact
+    inputs. A built-in float is accepted only for 1.0, which is exactly
+    representable and denotes the no-adjustment baseline; non-unit floats and
+    float subclasses are rejected because their original decimal token cannot
+    be recovered. Other numeric-like objects (including NumPy scalars) are
+    rejected rather than being stringified into an exact-looking marker.
+    """
     if isinstance(value, bool):
         raise ValueError(f"{field} must be a finite positive decimal")
     try:
-        result = value if isinstance(value, Decimal) else Decimal(str(value))
+        if isinstance(value, Decimal):
+            result = value
+        elif type(value) is int:
+            result = Decimal(value)
+        elif type(value) is str and value and value == value.strip():
+            result = Decimal(value)
+        elif type(value) is float and value == 1.0:
+            result = Decimal("1")
+        else:
+            raise ValueError(f"{field} must be a finite positive decimal")
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be a finite positive decimal") from exc
     if not result.is_finite() or result <= 0:
@@ -57,18 +74,17 @@ def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Dec
 def _resolve_exact_adjustment_factor(
     record: Mapping[str, Any], factor_raw: Any, index: int
 ) -> Decimal:
-    """Resolve the exact factor, honouring a present AdjustmentFactorExact.
+    """Resolve the exact factor, validating any canonical exact companion.
 
-    A canonical row carries both the float compatibility field and the
-    exact string. Ignoring the exact field would silently lose precision
-    when such a row is re-normalized, and would let a contradictory exact
-    value pass unnoticed, so a present exact field is validated and wins:
-    a float factor must be exactly its float rounding, any other factor
-    representation must equal it exactly.
+    A canonical row carries a float compatibility field and an exact
+    companion. When the companion exists, validate it first and require the
+    float field to equal its compatibility rounding; this preserves exact
+    precision during re-normalization. Without the companion, only explicitly
+    exact input types (plus built-in 1.0) are accepted.
     """
-    factor_exact = _exact_adjustment_factor(factor_raw)
     if "AdjustmentFactorExact" not in record:
-        return factor_exact
+        return _exact_adjustment_factor(factor_raw)
+
     exact_raw = record["AdjustmentFactorExact"]
     if isinstance(exact_raw, float):
         raise ValueError(
@@ -78,10 +94,26 @@ def _resolve_exact_adjustment_factor(
     exact = _exact_adjustment_factor(
         exact_raw, f"record[{index}].AdjustmentFactorExact"
     )
-    if isinstance(factor_raw, float):
-        consistent = math.isfinite(factor_raw) and factor_raw == float(exact)
+    if type(factor_raw) is float:
+        try:
+            rounded_exact = float(exact)
+        except (OverflowError, ValueError):
+            rounded_exact = math.inf
+        consistent = (
+            math.isfinite(factor_raw)
+            and math.isfinite(rounded_exact)
+            and rounded_exact > 0.0
+            and factor_raw == rounded_exact
+        )
     else:
-        consistent = factor_exact == exact
+        try:
+            factor_value = _exact_adjustment_factor(factor_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"record[{index}] has invalid AdjustmentFactor alongside "
+                "AdjustmentFactorExact"
+            ) from exc
+        consistent = factor_value == exact
     if not consistent:
         raise ValueError(
             f"record[{index}] has conflicting AdjustmentFactor/"
@@ -142,6 +174,11 @@ def extract_adjustment_events(
             raise ValueError(f"record[{index}] is missing AdjustmentFactor")
         factor_exact = _resolve_exact_adjustment_factor(record, factor_raw, index)
         factor = _number(factor_raw, "AdjustmentFactor")
+        if factor is None or factor <= 0:
+            raise ValueError(
+                f"record[{index}].AdjustmentFactor cannot be represented "
+                "as a positive float"
+            )
         if factor_exact != Decimal("1") and ex_rights_type is None:
             raise ValueError(f"record[{index}] has AdjustmentFactor without ExRightsType")
         if ex_rights_type is not None:
@@ -236,6 +273,11 @@ def normalize_daily_bars(
             record, factor_raw, index
         )
         adjustment_factor = _number(factor_raw, "AdjustmentFactor")
+        if adjustment_factor is None or adjustment_factor <= 0:
+            raise ValueError(
+                f"record[{index}].AdjustmentFactor cannot be represented "
+                "as a positive float"
+            )
         ex_rights_type = _field_with_alias(record, "ExRightsType", "ExRT", index)
         if ex_rights_type is not None and (
             not isinstance(ex_rights_type, str)

@@ -1,5 +1,6 @@
 """jquants_lab.market_data の純粋関数テスト。ネットワーク・実データなし。"""
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def test_no_trade_all_null_row_is_skipped_but_partial_null_is_rejected():
     unknown_event = dict(no_trade, ExRT="4")
     with pytest.raises(ValueError, match="invalid ExRightsType"):
         normalize_daily_bars([unknown_event])
-    ambiguous_event = dict(no_trade, AdjustmentFactor=0.5)
+    ambiguous_event = dict(no_trade, AdjustmentFactor=Decimal("0.5"))
     with pytest.raises(ValueError, match="without ExRightsType"):
         normalize_daily_bars([ambiguous_event])
     partial = dict(record, Close=None)
@@ -141,7 +142,7 @@ def test_no_trade_row_with_adjusted_values_is_rejected():
 
 def test_normalizer_preserves_ex_rights_type_and_requires_it_for_non_unit_factor():
     record = make_daily_bars(codes=("7203",), days=1)[0]
-    record["AdjustmentFactor"] = 0.5
+    record["AdjustmentFactor"] = Decimal("0.5")
     record["ExRT"] = "1"
     row = normalize_daily_bars([record])[0]
     assert row["AdjustmentFactor"] == 0.5
@@ -158,7 +159,7 @@ def test_extract_adjustment_events_preserves_no_trade_event_rows():
     no_trade_event = {
         "Date": "2024-01-10", "Code": "7203",
         "Open": None, "High": None, "Low": None, "Close": None, "Volume": None,
-        "AdjustmentFactor": 0.5, "ExRT": "3",
+        "AdjustmentFactor": Decimal("0.5"), "ExRT": "3",
     }
     rows = [ordinary, no_trade_event]
     events = extract_adjustment_events(rows)
@@ -208,8 +209,8 @@ def test_raw_and_canonical_event_aliases_must_agree():
         normalize_daily_bars([record])
 
     factor_conflict = make_daily_bars(codes=("7203",), days=1)[0]
-    factor_conflict["AdjustmentFactor"] = 0.5
-    factor_conflict["AdjFactor"] = 0.5
+    factor_conflict["AdjustmentFactor"] = Decimal("0.5")
+    factor_conflict["AdjFactor"] = Decimal("0.5")
     factor_conflict["ExRightsType"] = "1"
     factor_conflict["ExRT"] = "2"
     with pytest.raises(ValueError, match="conflicting ExRightsType/ExRT"):
@@ -228,7 +229,7 @@ def test_matching_raw_and_canonical_event_aliases_are_accepted():
 
 def test_extract_adjustment_events_rejects_ambiguous_factor_and_duplicate_rows():
     record = make_daily_bars(codes=("7203",), days=1)[0]
-    missing_type = dict(record, AdjustmentFactor=0.5)
+    missing_type = dict(record, AdjustmentFactor=Decimal("0.5"))
     with pytest.raises(ValueError, match="without ExRightsType"):
         extract_adjustment_events([missing_type])
 
@@ -350,4 +351,75 @@ def test_invalid_exact_factor_field_fails_closed(exact):
     with pytest.raises(ValueError, match="AdjustmentFactorExact"):
         extract_adjustment_events([record])
     with pytest.raises(ValueError, match="AdjustmentFactorExact"):
+        normalize_daily_bars([record])
+
+
+def test_adjustment_factor_exact_rejects_non_unit_float_before_emitting_marker():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.12345678901234568
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="finite positive decimal"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="finite positive decimal"):
+        normalize_daily_bars([record])
+
+
+def test_adjustment_factor_exact_accepts_only_builtin_unit_float_compatibility():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 1.0
+    assert normalize_daily_bars([record])[0]["AdjustmentFactorExact"] == "1"
+
+    class FloatSubclass(float):
+        pass
+
+    record["AdjustmentFactor"] = FloatSubclass(1.0)
+    with pytest.raises(ValueError, match="finite positive decimal"):
+        extract_adjustment_events([record])
+
+
+@pytest.mark.parametrize(
+    "factor, expected",
+    [
+        (2, "2"),
+        ("0.125", "0.125"),
+    ],
+)
+def test_adjustment_factor_exact_accepts_validated_integer_and_decimal_string(factor, expected):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = factor
+    record["ExRT"] = "1"
+
+    event = extract_adjustment_events([record])[0]
+    row = normalize_daily_bars([record])[0]
+
+    assert event["AdjustmentFactorExact"] == expected
+    assert row["AdjustmentFactorExact"] == expected
+
+
+def test_canonical_exact_factor_rejects_float_underflow_to_zero():
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = 0.0
+    record["AdjustmentFactorExact"] = "1e-10000"
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="conflicting AdjustmentFactor"):
+        normalize_daily_bars([record])
+
+
+@pytest.mark.parametrize(
+    "factor",
+    [Decimal("1e-10000"), "1e-10000"],
+    ids=["decimal-underflow", "string-underflow"],
+)
+def test_adjustment_factor_rejects_positive_exact_values_not_representable_as_float(factor):
+    record = make_daily_bars(codes=("7203",), days=1)[0]
+    record["AdjustmentFactor"] = factor
+    record["ExRT"] = "1"
+
+    with pytest.raises(ValueError, match="cannot be represented as a positive float"):
+        extract_adjustment_events([record])
+    with pytest.raises(ValueError, match="cannot be represented as a positive float"):
         normalize_daily_bars([record])
