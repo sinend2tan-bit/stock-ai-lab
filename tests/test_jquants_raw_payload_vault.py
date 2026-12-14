@@ -414,3 +414,31 @@ def test_vault_bounds_zero_byte_snapshot_metadata():
 def test_vault_rejects_invalid_capacity_configuration(kwargs):
     with pytest.raises(RawPayloadVaultError, match="positive integer"):
         InMemoryRawPayloadVault(**kwargs)
+
+
+
+def test_vault_capacity_is_atomic_under_concurrent_zero_byte_puts():
+    from concurrent.futures import ThreadPoolExecutor
+
+    vault = InMemoryRawPayloadVault(max_snapshots=1)
+    snapshots = [
+        snapshot(snapshot_id=f"concurrent-{index}", payload=b"")
+        for index in range(16)
+    ]
+
+    def attempt(snap):
+        try:
+            vault.put(snap, b"")
+            return True
+        except RawPayloadVaultError as exc:
+            if "snapshot capacity" in str(exc):
+                return False
+            raise
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        outcomes = list(pool.map(attempt, snapshots))
+
+    assert sum(outcomes) == 1
+    assert len(vault._snapshots) == 1
+    assert len(vault._payloads) == 1
+    assert vault._total_bytes == 0
