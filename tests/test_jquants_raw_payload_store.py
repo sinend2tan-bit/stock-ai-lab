@@ -48,6 +48,22 @@ def test_read_back_returns_exact_original_bytes_and_verifies_every_read():
     assert target.read(ref) == raw
 
 
+def test_repeated_empty_and_duplicate_puts_reuse_receipt_metadata():
+    target = store()
+    first = target.put(b"", parser_identity=PARSER)
+    for _ in range(1000):
+        repeated = target.put(b"", parser_identity=PARSER)
+    assert repeated._receipt_token is first._receipt_token
+    assert len(target._receipts) == 1
+    assert len(target._receipt_tokens_by_key) == 1
+
+    payload_first = target.put(b'{"data":[1]}', parser_identity=PARSER)
+    for _ in range(100):
+        payload_repeated = target.put(b'{"data":[1]}', parser_identity=PARSER)
+    assert payload_repeated._receipt_token is payload_first._receipt_token
+    assert len(target._receipts) == 2
+
+
 def test_identical_put_is_idempotent_and_does_not_replace_object():
     raw = b'{"immutable":true}'
     target = store()
