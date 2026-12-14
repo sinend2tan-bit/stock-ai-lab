@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import replace
 
 import pytest
 
@@ -6,6 +7,8 @@ from jquants_lab.pit_store import create_retrieval_snapshot
 from jquants_lab.raw_payload_vault import (
     InMemoryRawPayloadVault,
     RawPayloadVaultError,
+    derive_event_observation,
+    verify_event_observation_payload_binding,
 )
 
 
@@ -13,6 +16,7 @@ def snapshot(
     snapshot_id="s0",
     payload=b'{"data":[1,2,3]}',
     endpoint="/v2/equities/bars/daily",
+    cursor_out=None,
 ):
     return create_retrieval_snapshot(
         snapshot_id=snapshot_id,
@@ -23,7 +27,7 @@ def snapshot(
         request_params={"from": "2024-01-01", "to": "2024-01-31"},
         page_index=0,
         cursor_in=None,
-        cursor_out=None,
+        cursor_out=cursor_out,
         retrieved_at_utc="2024-01-02T00:00:00Z",
         http_status=200,
         raw_payload=payload,
@@ -98,7 +102,6 @@ def test_vault_read_back_rejects_same_id_with_different_snapshot_metadata():
     vault = InMemoryRawPayloadVault()
     vault.put(stored, raw)
 
-    # Same ID and bytes are insufficient: the request identity must also match.
     with pytest.raises(RawPayloadVaultError, match="metadata"):
         vault.read_back(different_identity)
 
@@ -108,9 +111,56 @@ def test_vault_read_back_revalidates_the_stored_bytes():
     snap = snapshot(payload=raw)
     vault = InMemoryRawPayloadVault()
     vault.put(snap, raw)
-    # Simulate in-process memory corruption; the production API exposes no
-    # mutation method, and read_back must still detect altered retained bytes.
     vault._payloads[snap.snapshot_id] = b'{"data":[9]}'
 
     with pytest.raises(RawPayloadVaultError, match="byte count|SHA-256"):
         vault.read_back(snap)
+
+
+def test_parser_derives_observation_from_exact_record_and_preserves_decimal_token():
+    raw = (
+        b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1",'
+        b'"AdjFactor":0.1234567890123456789}]}'
+    )
+    snap = snapshot(payload=raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    assert observation.code == "7203"
+    assert observation.effective_date == "2024-01-10"
+    assert observation.ex_rights_type == "1"
+    assert observation.adjustment_factor_token == "0.1234567890123456789"
+    assert verify_event_observation_payload_binding(observation, snap, raw) is True
+
+
+def test_parser_rejects_out_of_range_fabricated_ordinal():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="outside"):
+        derive_event_observation(snap, raw, record_ordinal=4)
+
+
+def test_parser_rejects_forged_observation_values_even_with_valid_payload_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    valid = derive_event_observation(snap, raw, record_ordinal=0)
+    forged = replace(valid, adjustment_factor_token="0.25")
+
+    with pytest.raises(RawPayloadVaultError, match="do not match"):
+        verify_event_observation_payload_binding(forged, snap, raw)
+
+
+def test_parser_rejects_cursor_metadata_not_matching_payload():
+    raw = b'{"data":[],"pagination_key":"cursor-real"}'
+    snap = snapshot(payload=raw, cursor_out="cursor-fake")
+
+    with pytest.raises(RawPayloadVaultError, match="pagination_key"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
+def test_parser_rejects_duplicate_json_keys():
+    raw = b'{"data":[{"Date":"2024-01-10","Date":"2024-01-11","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="duplicate JSON"):
+        derive_event_observation(snap, raw, record_ordinal=0)
