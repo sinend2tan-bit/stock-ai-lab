@@ -91,6 +91,10 @@ class InMemoryRawPayloadStore:
         self._issuer_token = object()
         self._objects: dict[str, bytes] = {}
         self._receipts: dict[object, tuple[str, int, ParserIdentity]] = {}
+        # Reuse one receipt per content/parser pair. Without this index, callers
+        # could issue unbounded zero-byte or duplicate puts and grow receipt
+        # metadata indefinitely despite the payload byte caps.
+        self._receipt_tokens_by_key: dict[tuple[str, tuple[str, str, str]], object] = {}
         self._total_bytes = 0
         self._lock = threading.RLock()
 
@@ -119,8 +123,12 @@ class InMemoryRawPayloadStore:
                     raise ValueError("store capacity exceeded")
                 self._objects[digest] = raw_bytes
                 self._total_bytes += len(raw_bytes)
-            receipt_token = object()
-            self._receipts[receipt_token] = (digest, len(raw_bytes), parser_identity)
+            receipt_key = (digest, self._parser_key(parser_identity))
+            receipt_token = self._receipt_tokens_by_key.get(receipt_key)
+            if receipt_token is None:
+                receipt_token = object()
+                self._receipt_tokens_by_key[receipt_key] = receipt_token
+                self._receipts[receipt_token] = (digest, len(raw_bytes), parser_identity)
             return RawPayloadRef(
                 sha256=digest,
                 byte_length=len(raw_bytes),
@@ -164,6 +172,10 @@ class InMemoryRawPayloadStore:
             revoked = [token for token, item in self._receipts.items() if item[0] == digest]
             for token in revoked:
                 del self._receipts[token]
+            for receipt_key in [
+                key for key in self._receipt_tokens_by_key if key[0] == digest
+            ]:
+                del self._receipt_tokens_by_key[receipt_key]
             return raw_bytes is not None
 
     def _validate_receipt(self, ref: RawPayloadRef) -> tuple[str, int, ParserIdentity]:
