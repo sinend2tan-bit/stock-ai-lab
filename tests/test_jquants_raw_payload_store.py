@@ -73,7 +73,7 @@ def test_identical_put_is_idempotent_and_does_not_replace_object():
     assert target.read(first) == raw
     assert target.read(second) == raw
 
-def test_read_rejects_parser_identity_mutated_after_receipt_issue():
+def test_put_detaches_parser_identity_from_caller_object():
     identity = ParserIdentity(
         parser_name=PARSER.parser_name,
         schema_version=PARSER.schema_version,
@@ -83,14 +83,31 @@ def test_read_rejects_parser_identity_mutated_after_receipt_issue():
     raw = b'{"identity":"bound"}'
     ref = target.put(raw, parser_identity=identity)
 
-    # frozen=True prevents ordinary assignment, but object.__setattr__ can
-    # still mutate an instance. The receipt must bind the original primitive
-    # identity snapshot rather than retain this mutable object by reference.
+    # The issued ref must hold its own validated value snapshot.
+    assert ref.parser_identity is not identity
     object.__setattr__(identity, "schema_version", OTHER_PARSER.schema_version)
     object.__setattr__(identity, "build_sha256", OTHER_PARSER.build_sha256)
 
-    with pytest.raises(ValueError, match="receipt"):
-        target.read(ref)
+    assert target.read(ref) == raw
+    assert target.verify(ref) is True
+
+
+def test_put_rejects_invalid_mutated_identity_without_partial_storage():
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    object.__setattr__(identity, "schema_version", "invalid")
+    target = store()
+
+    with pytest.raises(ValueError, match="numeric dotted version"):
+        target.put(b'{"identity":"invalid"}', parser_identity=identity)
+
+    assert target._objects == {}
+    assert target._receipts == {}
+    assert target._receipt_tokens_by_key == {}
+    assert target._total_bytes == 0
 
 
 def test_read_rejects_mutated_parser_identity_with_string_subclass():
