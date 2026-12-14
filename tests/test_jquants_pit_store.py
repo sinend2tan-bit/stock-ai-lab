@@ -158,3 +158,39 @@ def test_snapshot_rejects_endpoint_query_and_fingerprint_tampering():
     item = snapshot("s0", 0, None, None, b"{}")
     with pytest.raises(ValueError, match="request_fingerprint"):
         replace(item, request_fingerprint="0" * 64)
+
+
+def test_snapshot_rejects_non_success_http_status():
+    with pytest.raises(ValueError, match="successful 2xx"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=429,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+def test_strict_as_of_rejects_observation_with_mismatched_snapshot_provenance():
+    from dataclasses import replace
+    snap = snapshot("s0", 0, None, None, b"{}")
+    event = create_event_observation(
+        snapshot=snap, record_ordinal=0, code="7203", effective_date="2024-01-10",
+        ex_rights_type="1", adjustment_factor_token="0.5",
+        availability_state="known", source_available_at_utc="2024-01-01T00:00:00Z",
+    )
+    forged = replace(event, payload_sha256="0" * 64)
+    with pytest.raises(ValueError, match="provenance does not match"):
+        strict_as_of_observations(
+            [forged], [snap], as_of_utc="2024-01-15T00:00:00Z",
+            as_of_date="2024-01-15",
+        )
+
+
+def test_strict_as_of_rejects_inconsistent_utc_date_and_date_cutoff():
+    snap = snapshot("s0", 0, None, None, b"{}")
+    with pytest.raises(ValueError, match="must match the UTC date"):
+        strict_as_of_observations(
+            [], [snap], as_of_utc="2024-01-15T23:00:00Z",
+            as_of_date="2024-01-16",
+        )
