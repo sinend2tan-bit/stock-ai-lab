@@ -254,3 +254,20 @@ def test_parser_rejects_unapproved_provider_or_endpoint_schema():
 
     with pytest.raises(RawPayloadVaultError, match="only supports"):
         derive_event_observation(snap, raw, record_ordinal=0)
+
+
+
+def test_parser_rejects_numeric_exrt_instead_of_string():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":1,"AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="string Code/Date/ExRT"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
+def test_parser_rejects_string_adjfactor_instead_of_numeric_token():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":"0.5"}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="JSON numeric token"):
+        derive_event_observation(snap, raw, record_ordinal=0)
