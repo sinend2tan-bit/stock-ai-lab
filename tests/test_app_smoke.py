@@ -272,7 +272,7 @@ def test_watchlist_apply_button_sets_symbols():
     _seed_two_scan_rows(at)
     at.run(timeout=180)
     assert not at.exception
-    buttons = [b for b in at.button if b.label == "この5社を銘柄コード欄に入れる"]
+    buttons = [b for b in at.button if b.label == "この1社を銘柄コード欄に入れる"]
     assert len(buttons) == 1
     buttons[0].click().run(timeout=180)
     assert not at.exception
@@ -293,7 +293,7 @@ def test_watchlist_hidden_when_none_affordable():
     at.run(timeout=180)
     assert not at.exception
     assert _scan_watchlist_frame(at) is None
-    buttons = [b for b in at.button if b.label == "この5社を銘柄コード欄に入れる"]
+    buttons = [b for b in at.button if b.label.endswith("社を銘柄コード欄に入れる")]
     assert buttons == []
 
 
