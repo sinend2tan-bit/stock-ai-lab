@@ -216,10 +216,24 @@ def classification_metrics(
         raise ValueError("y_true and y_pred must not be empty")
     unique_labels: list[Any] = []
     seen: set[tuple[type, Any]] = set()
+    # per_label is a normal Python mapping: distinct typed labels such as
+    # 1 and 1.0 cannot both be represented as separate keys because Python
+    # considers them equal and gives them the same hash. Reject that schema
+    # rather than silently overwriting one class's metrics.
+    mapping_key_identity: dict[Any, tuple[type, Any]] = {}
     for label in labels:
         _validate_label(label, "labels")
         key = _label_key(label)
         if key not in seen:
+            try:
+                prior_key = mapping_key_identity.get(label)
+            except Exception as exc:
+                raise ValueError("labels must be usable as distinct mapping keys") from exc
+            if prior_key is not None and prior_key != key:
+                raise ValueError(
+                    "labels that compare equal as mapping keys must not have different types"
+                )
+            mapping_key_identity[label] = key
             seen.add(key)
             unique_labels.append(label)
     if not unique_labels:
