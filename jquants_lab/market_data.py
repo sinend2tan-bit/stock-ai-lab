@@ -95,7 +95,13 @@ def _resolve_exact_adjustment_factor(
         exact_raw, f"record[{index}].AdjustmentFactorExact"
     )
     if type(factor_raw) is float:
-        consistent = math.isfinite(factor_raw) and factor_raw == float(exact)
+        try:
+            rounded_exact = float(exact)
+        except (OverflowError, ValueError):
+            rounded_exact = math.inf
+        consistent = math.isfinite(factor_raw) and math.isfinite(rounded_exact) and (
+            factor_raw == rounded_exact
+        )
     else:
         try:
             factor_value = _exact_adjustment_factor(factor_raw)
