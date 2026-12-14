@@ -74,18 +74,17 @@ def _exact_adjustment_factor(value: Any, field: str = "AdjustmentFactor") -> Dec
 def _resolve_exact_adjustment_factor(
     record: Mapping[str, Any], factor_raw: Any, index: int
 ) -> Decimal:
-    """Resolve the exact factor, honouring a present AdjustmentFactorExact.
+    """Resolve the exact factor, validating any canonical exact companion.
 
-    A canonical row carries both the float compatibility field and the
-    exact string. Ignoring the exact field would silently lose precision
-    when such a row is re-normalized, and would let a contradictory exact
-    value pass unnoticed, so a present exact field is validated and wins:
-    a float factor must be exactly its float rounding, any other factor
-    representation must equal it exactly.
+    A canonical row carries a float compatibility field and an exact
+    companion. When the companion exists, validate it first and require the
+    float field to equal its compatibility rounding; this preserves exact
+    precision during re-normalization. Without the companion, only explicitly
+    exact input types (plus built-in 1.0) are accepted.
     """
-    factor_exact = _exact_adjustment_factor(factor_raw)
     if "AdjustmentFactorExact" not in record:
-        return factor_exact
+        return _exact_adjustment_factor(factor_raw)
+
     exact_raw = record["AdjustmentFactorExact"]
     if isinstance(exact_raw, float):
         raise ValueError(
@@ -95,10 +94,17 @@ def _resolve_exact_adjustment_factor(
     exact = _exact_adjustment_factor(
         exact_raw, f"record[{index}].AdjustmentFactorExact"
     )
-    if isinstance(factor_raw, float):
+    if type(factor_raw) is float:
         consistent = math.isfinite(factor_raw) and factor_raw == float(exact)
     else:
-        consistent = factor_exact == exact
+        try:
+            factor_value = _exact_adjustment_factor(factor_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"record[{index}] has invalid AdjustmentFactor alongside "
+                "AdjustmentFactorExact"
+            ) from exc
+        consistent = factor_value == exact
     if not consistent:
         raise ValueError(
             f"record[{index}] has conflicting AdjustmentFactor/"
