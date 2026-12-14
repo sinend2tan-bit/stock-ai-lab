@@ -363,3 +363,54 @@ def test_event_observation_rejects_ex_rights_type_string_subclass_spoofing():
 
     with pytest.raises(ValueError, match="canonical string"):
         replace(valid, ex_rights_type=ForgedString("forged"))
+
+
+
+def test_vault_enforces_per_payload_and_total_byte_caps():
+    first_raw = b'{"data":[1]}'
+    second_raw = b'{"data":[2]}'
+    vault = InMemoryRawPayloadVault(
+        max_payload_bytes=len(first_raw),
+        max_total_bytes=len(first_raw),
+    )
+    first = snapshot(snapshot_id="cap-1", payload=first_raw)
+    second = snapshot(snapshot_id="cap-2", payload=second_raw)
+    too_large = snapshot(snapshot_id="cap-large", payload=first_raw + b" ")
+
+    with pytest.raises(RawPayloadVaultError, match="max_payload_bytes"):
+        vault.put(too_large, first_raw + b" ")
+    vault.put(first, first_raw)
+    with pytest.raises(RawPayloadVaultError, match="total byte capacity"):
+        vault.put(second, second_raw)
+    assert vault.read_back(first) == first_raw
+
+
+def test_vault_bounds_zero_byte_snapshot_metadata():
+    vault = InMemoryRawPayloadVault(max_snapshots=2)
+    first = snapshot(snapshot_id="empty-1", payload=b"")
+    second = snapshot(snapshot_id="empty-2", payload=b"")
+    third = snapshot(snapshot_id="empty-3", payload=b"")
+
+    vault.put(first, b"")
+    vault.put(second, b"")
+    with pytest.raises(RawPayloadVaultError, match="snapshot capacity"):
+        vault.put(third, b"")
+    assert len(vault._snapshots) == 2
+    assert len(vault._payloads) == 2
+    assert vault._total_bytes == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_payload_bytes": 0},
+        {"max_payload_bytes": True},
+        {"max_total_bytes": -1},
+        {"max_total_bytes": 1.5},
+        {"max_snapshots": 0},
+        {"max_snapshots": True},
+    ],
+)
+def test_vault_rejects_invalid_capacity_configuration(kwargs):
+    with pytest.raises(RawPayloadVaultError, match="positive integer"):
+        InMemoryRawPayloadVault(**kwargs)
