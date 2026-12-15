@@ -90,7 +90,7 @@ class InMemoryRawPayloadStore:
         self._max_total_bytes = max_total_bytes
         self._issuer_token = object()
         self._objects: dict[str, bytes] = {}
-        self._receipts: dict[object, tuple[str, int, ParserIdentity]] = {}
+        self._receipts: dict[object, tuple[str, int, tuple[str, str, str]]] = {}
         # Reuse one receipt per content/parser pair. Without this index, callers
         # could issue unbounded zero-byte or duplicate puts and grow receipt
         # metadata indefinitely despite the payload byte caps.
@@ -112,6 +112,7 @@ class InMemoryRawPayloadStore:
             raise ValueError("raw_bytes must be bytes")
         if len(raw_bytes) > self._max_payload_bytes:
             raise ValueError("raw payload exceeds max_payload_bytes")
+        parser_identity = self._detach_parser_identity(parser_identity)
         self._require_supported_parser(parser_identity)
         digest = hashlib.sha256(raw_bytes).hexdigest()
         with self._lock:
@@ -128,7 +129,7 @@ class InMemoryRawPayloadStore:
             if receipt_token is None:
                 receipt_token = object()
                 self._receipt_tokens_by_key[receipt_key] = receipt_token
-                self._receipts[receipt_token] = (digest, len(raw_bytes), parser_identity)
+                self._receipts[receipt_token] = (digest, len(raw_bytes), self._parser_key(parser_identity))
             return RawPayloadRef(
                 sha256=digest,
                 byte_length=len(raw_bytes),
@@ -178,17 +179,30 @@ class InMemoryRawPayloadStore:
                 del self._receipt_tokens_by_key[receipt_key]
             return raw_bytes is not None
 
-    def _validate_receipt(self, ref: RawPayloadRef) -> tuple[str, int, ParserIdentity]:
+    def _validate_receipt(self, ref: RawPayloadRef) -> tuple[str, int, tuple[str, str, str]]:
         if type(ref) is not RawPayloadRef:
             raise ValueError("ref must use the exact RawPayloadRef type")
         if ref._issuer_token is not self._issuer_token:
             raise ValueError("raw payload receipt was not issued by this store")
         receipt = self._receipts.get(ref._receipt_token)
-        expected = (ref.sha256, ref.byte_length, ref.parser_identity)
+        if type(ref.parser_identity) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        expected = (ref.sha256, ref.byte_length, self._parser_key(ref.parser_identity))
         if receipt is None or receipt != expected:
             raise ValueError("raw payload receipt is invalid or revoked")
         self._require_supported_parser(ref.parser_identity)
         return receipt
+
+    @staticmethod
+    def _detach_parser_identity(parser_identity: ParserIdentity) -> ParserIdentity:
+        """Snapshot and revalidate caller-owned metadata before store mutation."""
+        if type(parser_identity) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        return ParserIdentity(
+            parser_name=parser_identity.parser_name,
+            schema_version=parser_identity.schema_version,
+            build_sha256=parser_identity.build_sha256,
+        )
 
     def _require_supported_parser(self, parser_identity: ParserIdentity) -> None:
         if type(parser_identity) is not ParserIdentity:
