@@ -45,6 +45,17 @@ def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
         )
 
 
+def test_snapshot_preserves_non_secret_filter_parameter_value():
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": "price>10"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": "price>10"}
+
+
 @pytest.mark.parametrize(
     "params",
     [
