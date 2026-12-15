@@ -650,3 +650,59 @@ def test_vault_readback_fails_closed_after_underlying_receipt_is_revoked():
     assert vault._payload_store.purge(receipt) is True
     with pytest.raises(RawPayloadVaultError, match="receipt failed verification"):
         vault.read_back(snap)
+
+
+def test_identical_payload_snapshots_share_content_receipt_and_purge_is_global():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    first = snapshot(snapshot_id="shared-content-1", payload=raw)
+    second = snapshot(snapshot_id="shared-content-2", payload=raw)
+    vault = InMemoryRawPayloadVault()
+
+    vault.put(first, raw)
+    vault.put(second, raw)
+
+    first_ref = vault._payload_refs[first.snapshot_id]
+    second_ref = vault._payload_refs[second.snapshot_id]
+    assert first_ref._receipt_token is second_ref._receipt_token
+    assert len(vault._payload_store._objects) == 1
+    assert vault.read_back(first) == raw
+    assert vault.read_back(second) == raw
+
+    # Store purge is content-address scoped: it revokes every snapshot receipt
+    # for the same bytes, not one snapshot ID in isolation.
+    assert vault._payload_store.purge(first_ref) is True
+    for snap in (first, second):
+        with pytest.raises(RawPayloadVaultError, match="receipt failed verification"):
+            vault.read_back(snap)
+
+
+def test_injected_store_capacity_failure_leaves_vault_metadata_unchanged():
+    from jquants_lab.raw_payload_store import InMemoryRawPayloadStore, ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    raw = b'{"data":[]}'
+    external_store = InMemoryRawPayloadStore(
+        supported_parsers=frozenset({identity}),
+        max_payload_bytes=1,
+        max_total_bytes=1,
+    )
+    vault = InMemoryRawPayloadVault(
+        payload_store=external_store,
+        parser_identity=identity,
+        max_payload_bytes=1024,
+        max_total_bytes=1024,
+    )
+    snap = snapshot(snapshot_id="external-store-full", payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="custody store rejected bytes"):
+        vault.put(snap, raw)
+
+    assert vault._snapshots == {}
+    assert vault._payload_refs == {}
+    assert vault._total_bytes == 0
+    assert external_store._objects == {}
+    assert external_store._receipts == {}
