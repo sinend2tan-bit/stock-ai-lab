@@ -125,7 +125,10 @@ def test_read_rejects_mutated_parser_identity_with_string_subclass():
     )
     target = store(identity)
     ref = target.put(b'{"identity":"strict"}', parser_identity=identity)
-    object.__setattr__(identity, "parser_name", ForgedString("forged"))
+    # The caller's original identity is detached at put(); mutate the
+    # identity value actually carried by the issued ref to test read-time
+    # revalidation of forged field values.
+    object.__setattr__(ref.parser_identity, "parser_name", ForgedString("forged"))
 
     with pytest.raises(ValueError, match="parser_name"):
         target.read(ref)
