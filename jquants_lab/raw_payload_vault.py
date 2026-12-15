@@ -69,17 +69,31 @@ class InMemoryRawPayloadVault:
             raise RawPayloadVaultError("parser_identity must be an exact ParserIdentity")
         if payload_store is not None and type(payload_store) is not InMemoryRawPayloadStore:
             raise RawPayloadVaultError("payload_store must be an InMemoryRawPayloadStore")
+        try:
+            # Frozen dataclasses can still be mutated with object.__setattr__.
+            # Detach caller-owned parser metadata before storing or allowlisting it.
+            parser_identity_copy = ParserIdentity(
+                parser_name=parser_identity.parser_name,
+                schema_version=parser_identity.schema_version,
+                build_sha256=parser_identity.build_sha256,
+            )
+        except (TypeError, ValueError) as exc:
+            raise RawPayloadVaultError("parser_identity failed revalidation") from exc
         self._max_payload_bytes = max_payload_bytes
         self._max_total_bytes = max_total_bytes
         self._max_snapshots = max_snapshots
         self._total_bytes = 0
         self._lock = threading.RLock()
-        self._payload_store = payload_store or InMemoryRawPayloadStore(
-            supported_parsers=frozenset({parser_identity}),
-            max_payload_bytes=max_payload_bytes,
-            max_total_bytes=max_total_bytes,
+        self._payload_store = (
+            payload_store
+            if payload_store is not None
+            else InMemoryRawPayloadStore(
+                supported_parsers=frozenset({parser_identity_copy}),
+                max_payload_bytes=max_payload_bytes,
+                max_total_bytes=max_total_bytes,
+            )
         )
-        self._parser_identity = parser_identity
+        self._parser_identity = parser_identity_copy
         self._payload_refs: dict[str, RawPayloadRef] = {}
         self._snapshots: dict[str, RetrievalSnapshot] = {}
 
