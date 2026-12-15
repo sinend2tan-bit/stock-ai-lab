@@ -15,8 +15,25 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-_SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
-                "access_token", "refresh_token", "secret", "password", "credential"}
+_SECRET_KEYS = {
+    "api_key", "apikey", "authorization", "auth", "authcode", "token",
+    "access_token", "accesskey", "refresh_token", "secret", "password",
+    "passwd", "credential", "credential_id", "private_key", "session_id",
+    "cookie", "signature",
+}
+_SECRET_VALUE_PATTERN = re.compile(
+    r"(?i)(?:"
+    r"api[_-]?key|apikey|authorization|auth(?:code|orization)?|"
+    r"access[_-]?(?:token|key)|refresh[_-]?token|token|password|passwd|"
+    r"secret|credential(?:[_-]?id)?|private[_-]?key|session[_-]?id|"
+    r"cookie|signature"
+    r")\s*[:=]|\bbearer\s+\S+"
+)
+
+
+def _reject_credential_material(value: str, field: str) -> None:
+    if _SECRET_VALUE_PATTERN.search(value):
+        raise ValueError(f"{field} must not contain credential-like material")
 
 
 def _text(value: Any, field: str) -> str:
@@ -28,8 +45,7 @@ def _text(value: Any, field: str) -> str:
         raise ValueError(f"{field} must not contain whitespace")
     if len(value) > 512:
         raise ValueError(f"{field} exceeds the 512-character safety limit")
-    if re.search(r"(?i)(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|token|password|secret|credential)\s*[:=]", value):
-        raise ValueError(f"{field} must not contain credential-like material")
+    _reject_credential_material(value, field)
     return value
 
 
@@ -52,9 +68,16 @@ def _params_json(params: Mapping[str, Any]) -> str:
     for key, value in params.items():
         name = _text(key, "request_params key")
         lowered = name.lower()
-        if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
+        if lowered in _SECRET_KEYS or any(part in lowered for part in (
+            "api_key", "apikey", "authorization", "authcode", "token", "accesskey",
+            "secret", "password", "passwd", "credential", "private_key",
+            "session_id", "cookie", "signature",
+        )):
             raise ValueError("request_params must not contain credentials or secrets")
-        if value is None or type(value) in (str, int, bool):
+        if type(value) is str:
+            _reject_credential_material(value, f"request_params[{name!r}]")
+            clean[name] = value
+        elif value is None or type(value) in (int, bool):
             clean[name] = value
         elif type(value) is float and math.isfinite(value):
             clean[name] = value
@@ -84,8 +107,10 @@ class RetrievalSnapshot:
     def __post_init__(self) -> None:
         if type(self) is not RetrievalSnapshot:
             raise ValueError("snapshot must use the exact RetrievalSnapshot type")
-        if type(self.endpoint) is not str or not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
-            raise ValueError("endpoint must be a path without query strings or fragments")
+        if (type(self.endpoint) is not str or not self.endpoint.startswith("/")
+                or "?" in self.endpoint or "#" in self.endpoint
+                or re.search(r"%(?:3f|23)", self.endpoint, flags=re.IGNORECASE)):
+            raise ValueError("endpoint must be a path without query strings, fragments, or encoded delimiters")
         for key in ("snapshot_id", "request_id", "source", "api_version",
                     "endpoint", "request_fingerprint", "parser_version"):
             _text(getattr(self, key), key)
@@ -127,8 +152,10 @@ def create_retrieval_snapshot(
     http_status: int, raw_payload: bytes, parser_version: str,
 ) -> RetrievalSnapshot:
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
-    if type(endpoint) is not str or not endpoint.startswith("/") or "?" in endpoint or "#" in endpoint:
-        raise ValueError("endpoint must be a path without query strings or fragments")
+    if (type(endpoint) is not str or not endpoint.startswith("/")
+            or "?" in endpoint or "#" in endpoint
+            or re.search(r"%(?:3f|23)", endpoint, flags=re.IGNORECASE)):
+        raise ValueError("endpoint must be a path without query strings, fragments, or encoded delimiters")
     for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
                         ("source", source), ("api_version", api_version),
                         ("endpoint", endpoint), ("parser_version", parser_version)):
