@@ -109,8 +109,8 @@ class RetrievalSnapshot:
             raise ValueError("snapshot must use the exact RetrievalSnapshot type")
         if (type(self.endpoint) is not str or not self.endpoint.startswith("/")
                 or "?" in self.endpoint or "#" in self.endpoint
-                or re.search(r"%(?:3f|23)", self.endpoint, flags=re.IGNORECASE)):
-            raise ValueError("endpoint must be a path without query strings, fragments, or encoded delimiters")
+                or "%" in self.endpoint):
+            raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
         for key in ("snapshot_id", "request_id", "source", "api_version",
                     "endpoint", "request_fingerprint", "parser_version"):
             _text(getattr(self, key), key)
@@ -154,8 +154,8 @@ def create_retrieval_snapshot(
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
     if (type(endpoint) is not str or not endpoint.startswith("/")
             or "?" in endpoint or "#" in endpoint
-            or re.search(r"%(?:3f|23)", endpoint, flags=re.IGNORECASE)):
-        raise ValueError("endpoint must be a path without query strings, fragments, or encoded delimiters")
+            or "%" in endpoint):
+        raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
     for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
                         ("source", source), ("api_version", api_version),
                         ("endpoint", endpoint), ("parser_version", parser_version)):
