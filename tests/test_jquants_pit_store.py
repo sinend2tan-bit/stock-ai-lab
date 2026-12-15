@@ -439,3 +439,69 @@ def test_request_parameter_values_accept_non_secret_metadata(value):
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"filter": value}
+
+
+@pytest.mark.parametrize("key", [
+    "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
+    "secretKey", "myOAuthValue", "OAuthValue", "MyAuthValue", "auth1Value",
+])
+def test_snapshot_rejects_camel_case_credential_parameter_names(key):
+    with pytest.raises(ValueError, match="credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("key", [
+    "authorName", "author_name", "author_id", "secretary",
+    "secretaryName", "token_count", "tokenCount", "coauthorName",
+    "authorityName", "pageSize", "sortOrder",
+])
+def test_snapshot_accepts_benign_camel_case_parameter_names(key):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={key: "example"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {key: "example"}
+
+
+@pytest.mark.parametrize("value", [
+    "authValue=ABC123", "myAuthValue=ABC123", "secretValue=ABC123",
+    "secretKey=ABC123", "tokenValue=ABC123", "passwordValue=ABC123",
+    "apiKeyValue=ABC123", "authCodeValue=ABC123", "cookieValue=ABC123",
+    "passwdValue=ABC123", "myOAuthValue=ABC123", "OAuthValue=ABC123",
+    "auth1=ABC123", "auth1Value=ABC123", "my%41uthValue=ABC123",
+    "token_count=ABC123", "token_count=42x", "x=token_count=42",
+])
+def test_request_parameter_values_reject_camel_case_and_secret_token_count_values(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", [
+    "authorName=Alice", "secretaryName=Alice", "coauthorName=Alice",
+    "authorityName=Alice", "pageSize=50", "sortOrder=asc",
+    "token_count=42", "tokenCount=42", "token_count=42.5",
+])
+def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_count(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}
