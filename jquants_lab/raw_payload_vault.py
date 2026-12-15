@@ -66,7 +66,7 @@ class InMemoryRawPayloadVault:
             # frozen=True blocks ordinary assignment, not object.__setattr__.
             # dataclasses.replace re-runs __post_init__ and detaches all fields.
             return replace(snapshot)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise RawPayloadVaultError("snapshot metadata failed revalidation") from exc
 
     def put(self, snapshot: RetrievalSnapshot, raw_payload: bytes) -> str:
