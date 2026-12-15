@@ -118,7 +118,13 @@ def _has_auth_marker(compact: str) -> bool:
     Ordinary names containing "auth" only as part of author/authority/
     authentic stay valid, while authentication/authenticator remain blocked.
     """
-    if "authentication" in compact or "authenticator" in compact:
+    # Credential words that contain a benign substring must be judged before
+    # benign stripping: removing "author" would break "authorization" into
+    # "ization" and let concatenated forms (authorizationvalue) through.
+    if any(word in compact for word in (
+        "authorization", "authorisation", "authorize", "authorise",
+        "authentication", "authenticator",
+    )):
         return True
     stripped = compact
     for benign in ("authority", "authentic", "author"):

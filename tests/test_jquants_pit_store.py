@@ -570,6 +570,9 @@ def test_request_parameter_values_reject_non_numeric_token_count():
 @pytest.mark.parametrize("key", [
     "xauthValue", "xauthvalue", "myauthValue", "myAuthValue",
     "myOAuthValue", "valueAuthx", "authentication", "authenticatorName",
+    "authorizationvalue", "myauthorization", "xauthorization",
+    "authorizationx", "authorisationvalue", "authorizevalue",
+    "authorizedvalue",
 ])
 def test_snapshot_rejects_concatenated_auth_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
@@ -600,6 +603,8 @@ def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
 @pytest.mark.parametrize("value", [
     "xauthValue=ABC123", "xauthvalue=ABC123", "myauthValue=ABC123",
     "myAuthValue=ABC123", "myOAuthValue=ABC123",
+    "authorizationvalue=ABC123", "authorizationx=ABC123",
+    "authorisationvalue=ABC123", "authorizevalue=ABC123",
 ])
 def test_request_parameter_values_reject_concatenated_auth_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
