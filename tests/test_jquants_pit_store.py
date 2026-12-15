@@ -336,3 +336,13 @@ def test_snapshot_accepts_non_secret_author_parameter_name():
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"author_name": "example"}
+
+
+
+def test_direct_snapshot_constructor_normalizes_deep_json_recursion():
+    from dataclasses import replace
+
+    item = snapshot("s0", 0, None, None, b"{}")
+    deeply_nested = "[" * 2000 + "0" + "]" * 2000
+    with pytest.raises(ValueError, match="request_params_json must be canonical JSON"):
+        replace(item, request_params_json=deeply_nested)
