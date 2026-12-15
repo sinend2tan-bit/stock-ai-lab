@@ -310,7 +310,11 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
 
 @pytest.mark.parametrize(
     "key",
-    ["cookie", "session_id", "private_key", "accessKey", "authCode", "credential_id", "signature"],
+    [
+        "cookie", "session_id", "private_key", "accessKey", "authCode",
+        "credential_id", "signature", "api-key", "access_key", "auth_code",
+        "private-key",
+    ],
 )
 def test_snapshot_rejects_credential_bearing_parameter_names(key):
     with pytest.raises(ValueError, match="must not contain credentials or secrets"):
@@ -321,3 +325,14 @@ def test_snapshot_rejects_credential_bearing_parameter_names(key):
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
             raw_payload=b"{}", parser_version="p1",
         )
+
+
+def test_snapshot_accepts_non_secret_author_parameter_name():
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"author_name": "example"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"author_name": "example"}
