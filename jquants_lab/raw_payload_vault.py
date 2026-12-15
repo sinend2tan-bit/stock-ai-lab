@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from dataclasses import replace
 from typing import Any
 
 from .pit_store import (
@@ -58,50 +59,56 @@ class InMemoryRawPayloadVault:
         self._snapshots: dict[str, RetrievalSnapshot] = {}
 
     @staticmethod
-    def _require_snapshot(snapshot: RetrievalSnapshot) -> None:
+    def _snapshot_copy(snapshot: RetrievalSnapshot) -> RetrievalSnapshot:
         if type(snapshot) is not RetrievalSnapshot:
             raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+        try:
+            # frozen=True blocks ordinary assignment, not object.__setattr__.
+            # dataclasses.replace re-runs __post_init__ and detaches all fields.
+            return replace(snapshot)
+        except (TypeError, ValueError) as exc:
+            raise RawPayloadVaultError("snapshot metadata failed revalidation") from exc
 
     def put(self, snapshot: RetrievalSnapshot, raw_payload: bytes) -> str:
-        """Bind exact response bytes to a snapshot after size/hash validation."""
-        self._require_snapshot(snapshot)
+        """Bind exact response bytes to a detached, revalidated snapshot copy."""
+        snapshot_copy = self._snapshot_copy(snapshot)
         if type(raw_payload) is not bytes:
             raise RawPayloadVaultError("raw_payload must be immutable bytes")
-        if len(raw_payload) != snapshot.raw_payload_bytes:
+        if len(raw_payload) != snapshot_copy.raw_payload_bytes:
             raise RawPayloadVaultError("raw payload byte count does not match snapshot")
         if len(raw_payload) > self._max_payload_bytes:
             raise RawPayloadVaultError("raw payload exceeds max_payload_bytes")
         digest = hashlib.sha256(raw_payload).hexdigest()
-        if digest != snapshot.raw_payload_sha256:
+        if digest != snapshot_copy.raw_payload_sha256:
             raise RawPayloadVaultError("raw payload SHA-256 does not match snapshot")
         with self._lock:
-            if snapshot.snapshot_id in self._payloads:
+            if snapshot_copy.snapshot_id in self._payloads:
                 raise RawPayloadVaultError("snapshot payload is write-once and already exists")
             if len(self._snapshots) >= self._max_snapshots:
                 raise RawPayloadVaultError("vault snapshot capacity exceeded")
             if self._total_bytes + len(raw_payload) > self._max_total_bytes:
                 raise RawPayloadVaultError("vault total byte capacity exceeded")
-            self._payloads[snapshot.snapshot_id] = raw_payload
-            self._snapshots[snapshot.snapshot_id] = snapshot
+            self._payloads[snapshot_copy.snapshot_id] = raw_payload
+            self._snapshots[snapshot_copy.snapshot_id] = snapshot_copy
             self._total_bytes += len(raw_payload)
         return digest
 
     def read_back(self, snapshot: RetrievalSnapshot) -> bytes:
-        """Return exact stored bytes only after rechecking snapshot identity."""
-        self._require_snapshot(snapshot)
+        """Return exact stored bytes only after rechecking detached snapshot identity."""
+        snapshot_copy = self._snapshot_copy(snapshot)
         with self._lock:
-            stored_snapshot = self._snapshots.get(snapshot.snapshot_id)
+            stored_snapshot = self._snapshots.get(snapshot_copy.snapshot_id)
             if stored_snapshot is None:
                 raise RawPayloadVaultError("raw payload is not present in this process")
-            if snapshot != stored_snapshot:
+            if snapshot_copy != stored_snapshot:
                 raise RawPayloadVaultError("snapshot metadata does not match stored snapshot identity")
-            raw_payload = self._payloads.get(snapshot.snapshot_id)
+            raw_payload = self._payloads.get(snapshot_copy.snapshot_id)
             if raw_payload is None:
                 raise RawPayloadVaultError("raw payload bytes are missing for the stored snapshot")
-            if len(raw_payload) != snapshot.raw_payload_bytes:
+            if len(raw_payload) != snapshot_copy.raw_payload_bytes:
                 raise RawPayloadVaultError("stored raw payload byte count no longer matches snapshot")
             digest = hashlib.sha256(raw_payload).hexdigest()
-            if digest != snapshot.raw_payload_sha256:
+            if digest != snapshot_copy.raw_payload_sha256:
                 raise RawPayloadVaultError("stored raw payload SHA-256 no longer matches snapshot")
             return raw_payload
 
