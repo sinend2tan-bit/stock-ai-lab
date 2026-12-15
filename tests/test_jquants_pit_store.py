@@ -565,3 +565,63 @@ def test_request_parameter_values_reject_non_numeric_token_count():
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
             raw_payload=b"{}", parser_version="p1",
         )
+
+
+@pytest.mark.parametrize("key", [
+    "xauthValue", "xauthvalue", "myauthValue", "myAuthValue",
+    "myOAuthValue", "valueAuthx", "authentication", "authenticatorName",
+])
+def test_snapshot_rejects_concatenated_auth_parameter_names(key):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("key", [
+    "authorName", "authorityName", "authenticValue", "secretary",
+    "coauthorName", "secretaryName",
+])
+def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={key: "example"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {key: "example"}
+
+
+@pytest.mark.parametrize("value", [
+    "xauthValue=ABC123", "xauthvalue=ABC123", "myauthValue=ABC123",
+    "myAuthValue=ABC123", "myOAuthValue=ABC123",
+])
+def test_request_parameter_values_reject_concatenated_auth_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", [
+    "authorName=Alice", "authorityName=Alice", "authenticValue=Alice",
+    "secretary=Alice", "coauthorName=Alice",
+])
+def test_request_parameter_values_accept_benign_auth_substrings(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}

@@ -63,14 +63,34 @@ def _normalize_credential_text(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", decoded.casefold()).strip("_")
 
 
+def _has_auth_marker(compact: str) -> bool:
+    """Detect auth even when concatenated (xauthValue), sparing benign words.
+
+    Ordinary names containing "auth" only as part of author/authority/
+    authentic stay valid, while authentication/authenticator remain blocked.
+    """
+    if "authentication" in compact or "authenticator" in compact:
+        return True
+    stripped = compact
+    for benign in ("authority", "authentic", "author"):
+        stripped = stripped.replace(benign, "")
+    return "auth" in stripped
+
+
 def _contains_credential_marker(value: str) -> bool:
     # token_count is a benign numeric filter only; credential-like values remain blocked.
     if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
         return False
     if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         return True
-    normalized = f"_{_normalize_credential_text(value)}_"
-    return any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS)
+    normalized_text = _normalize_credential_text(value)
+    normalized = f"_{normalized_text}_"
+    if any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS):
+        return True
+    # Keep value-side detection consistent with parameter names for
+    # concatenated forms such as "xauthvalue=..." that have no separator
+    # or camel-case boundary for the normalized patterns to anchor on.
+    return _has_auth_marker(normalized_text.replace("_", ""))
 
 
 def _is_secret_parameter_name(name: str) -> bool:
@@ -86,9 +106,7 @@ def _is_secret_parameter_name(name: str) -> bool:
     compact = normalized.replace("_", "")
     if any(part in compact for part in _SECRET_KEY_PARTS):
         return True
-    return compact.endswith("auth") or (
-        compact.startswith("auth") and not compact.startswith("author")
-    )
+    return _has_auth_marker(compact)
 
 
 def _text(value: Any, field: str) -> str:
