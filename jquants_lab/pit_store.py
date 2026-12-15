@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import html
 import json
 import math
 import re
@@ -76,17 +77,33 @@ def _fold_unicode(value: str) -> str:
     )
 
 
+_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))")
+
+
+def _decode_one_layer(value: str) -> str:
+    """Decode one percent/HTML-entity/\\uXXXX/\\xXX layer, then fold Unicode."""
+    unescaped = _ESCAPE_RE.sub(
+        lambda m: chr(int(m.group(1) or m.group(2), 16)), value
+    )
+    return _fold_unicode(unquote(html.unescape(unescaped)))
+
+
 def _normalize_credential_text(value: str) -> str:
-    """Decode bounded URL-encoding layers, split identifier boundaries, and normalize."""
+    """Decode bounded encoding layers, split identifier boundaries, and normalize.
+
+    Percent-encoding, HTML entities (&#115; / &#x73;) and literal
+    \\uXXXX / \\xXX escapes are decoded in the same bounded loop, so a
+    marker hidden behind any of those layers is judged in decoded form.
+    """
     decoded = _fold_unicode(value)
     for _ in range(5):
-        next_value = _fold_unicode(unquote(decoded))
+        next_value = _decode_one_layer(decoded)
         if next_value == decoded:
             break
         decoded = next_value
     else:
         # Fail closed: encoding layers beyond the bound may hide a marker.
-        if unquote(decoded) != decoded:
+        if _decode_one_layer(decoded) != decoded:
             decoded = f"{decoded}_credential"
     # Preserve word boundaries before casefold erases the uppercase signal.
     decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)

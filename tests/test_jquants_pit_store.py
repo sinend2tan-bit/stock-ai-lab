@@ -670,3 +670,46 @@ def test_request_parameter_values_reject_concatenated_and_unicode_markers(value)
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
             raw_payload=b"{}", parser_version="p1",
         )
+
+
+@pytest.mark.parametrize("key", [
+    "&#115;ecret_key", "&#x73;ecret_key", "&amp;#115;ecret_key",
+    "\\u0073ecret_key", "\\x73ecret_key", "\\u0061uth_value",
+    "&amp;amp;amp;amp;amp;#97;uthor_name",  # >5 layers: fail closed
+])
+def test_snapshot_rejects_html_entity_and_escape_encoded_credential_names(key):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", [
+    "&#115;ecret_key=abc123", "\\u0073ecret_key=abc123",
+    "\\x74oken_value=abc123",
+])
+def test_request_parameter_values_reject_html_entity_and_escape_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("key", ["&#115;ecretary_name", "\\u0061uthor_name"])
+def test_snapshot_accepts_encoded_benign_names(key):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={key: "value"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {key: "value"}
