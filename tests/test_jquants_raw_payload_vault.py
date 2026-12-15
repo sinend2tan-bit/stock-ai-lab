@@ -159,7 +159,8 @@ def test_vault_revalidates_mutated_snapshot_before_put_without_partial_storage()
     with pytest.raises(RawPayloadVaultError, match="revalidation"):
         vault.put(snap, raw)
 
-    assert vault._payloads == {}
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
     assert vault._snapshots == {}
     assert vault._total_bytes == 0
 
@@ -201,9 +202,9 @@ def test_vault_read_back_normalizes_missing_payload_map_entry():
     snap = snapshot(payload=raw)
     vault = InMemoryRawPayloadVault()
     vault.put(snap, raw)
-    del vault._payloads[snap.snapshot_id]
+    del vault._payload_refs[snap.snapshot_id]
 
-    with pytest.raises(RawPayloadVaultError, match="payload bytes are missing"):
+    with pytest.raises(RawPayloadVaultError, match="receipt is missing"):
         vault.read_back(snap)
 
 
@@ -221,7 +222,7 @@ def test_vault_read_back_revalidates_the_stored_bytes():
     snap = snapshot(payload=raw)
     vault = InMemoryRawPayloadVault()
     vault.put(snap, raw)
-    vault._payloads[snap.snapshot_id] = b'{"data":[9]}'
+    vault._payload_store._objects[vault._payload_refs[snap.snapshot_id].sha256] = b'{"data":[9]}'
 
     with pytest.raises(RawPayloadVaultError, match="byte count|SHA-256"):
         vault.read_back(snap)
@@ -429,7 +430,8 @@ def test_vault_bounds_zero_byte_snapshot_metadata():
     with pytest.raises(RawPayloadVaultError, match="snapshot capacity"):
         vault.put(third, b"")
     assert len(vault._snapshots) == 2
-    assert len(vault._payloads) == 2
+    assert len(vault._payload_refs) == 2
+    assert len(vault._payload_store._objects) == 1
     assert vault._total_bytes == 0
 
 
@@ -473,7 +475,8 @@ def test_vault_capacity_is_atomic_under_concurrent_zero_byte_puts():
 
     assert sum(outcomes) == 1
     assert len(vault._snapshots) == 1
-    assert len(vault._payloads) == 1
+    assert len(vault._payload_refs) == 1
+    assert len(vault._payload_store._objects) == 1
     assert vault._total_bytes == 0
 
 
@@ -606,6 +609,44 @@ def test_vault_normalizes_excessive_snapshot_metadata_nesting_without_partial_st
     with pytest.raises(RawPayloadVaultError, match="metadata failed revalidation"):
         vault.put(snap, raw)
 
-    assert vault._payloads == {}
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
     assert vault._snapshots == {}
     assert vault._total_bytes == 0
+
+
+def test_vault_uses_store_issued_non_transferable_payload_receipt():
+    from jquants_lab.raw_payload_store import RawPayloadRef, InMemoryRawPayloadStore, ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    store = InMemoryRawPayloadStore(
+        supported_parsers=frozenset({identity}),
+        max_payload_bytes=1024,
+        max_total_bytes=2048,
+    )
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault(payload_store=store, parser_identity=identity)
+
+    vault.put(snap, raw)
+
+    receipt = vault._payload_refs[snap.snapshot_id]
+    assert type(receipt) is RawPayloadRef
+    assert store.read(receipt) == raw
+    assert vault.read_back(snap) == raw
+
+
+def test_vault_readback_fails_closed_after_underlying_receipt_is_revoked():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    receipt = vault._payload_refs[snap.snapshot_id]
+
+    assert vault._payload_store.purge(receipt) is True
+    with pytest.raises(RawPayloadVaultError, match="receipt failed verification"):
+        vault.read_back(snap)
