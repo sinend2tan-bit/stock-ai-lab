@@ -107,7 +107,7 @@ class InMemoryRawPayloadVault:
         if digest != snapshot_copy.raw_payload_sha256:
             raise RawPayloadVaultError("raw payload SHA-256 does not match snapshot")
         with self._lock:
-            if snapshot_copy.snapshot_id in self._payloads:
+            if snapshot_copy.snapshot_id in self._payload_refs:
                 raise RawPayloadVaultError("snapshot payload is write-once and already exists")
             if len(self._snapshots) >= self._max_snapshots:
                 raise RawPayloadVaultError("vault snapshot capacity exceeded")
