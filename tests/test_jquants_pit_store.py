@@ -346,3 +346,38 @@ def test_direct_snapshot_constructor_normalizes_deep_json_recursion():
     deeply_nested = "[" * 10000 + "0" + "]" * 10000
     with pytest.raises(ValueError, match="request_params_json must be canonical JSON"):
         replace(item, request_params_json=deeply_nested)
+
+
+@pytest.mark.parametrize("endpoint", [
+    "/bars/%3Ftoken%3Dsecret",
+    "/bars/%23fragment",
+    "/bars/%3fquery",
+    "/bars/%253Ftoken%253Dsecret",
+    "/bars/%2523fragment",
+    "/bars/%2Fencoded-segment",
+])
+def test_snapshot_factory_rejects_percent_encoded_endpoint_paths(endpoint):
+    with pytest.raises(ValueError, match="percent-encoding"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint=endpoint, request_params={},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("endpoint", [
+    "/bars/%3Ftoken%3Dsecret",
+    "/bars/%23fragment",
+    "/bars/%3fquery",
+    "/bars/%253Ftoken%253Dsecret",
+    "/bars/%2523fragment",
+    "/bars/%2Fencoded-segment",
+])
+def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endpoint):
+    from dataclasses import replace
+
+    item = snapshot("s0", 0, None, None, b"{}")
+    with pytest.raises(ValueError, match="percent-encoding"):
+        replace(item, endpoint=endpoint)
