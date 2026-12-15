@@ -76,7 +76,7 @@ def _contains_credential_marker(value: str) -> bool:
 def _is_secret_parameter_name(name: str) -> bool:
     normalized = _normalize_credential_text(name)
     # These are ordinary metadata names, not credential labels.
-    if normalized in {"secretary", "token_count"}:
+    if normalized in {"secretary", "token_count", "authentic_value"}:
         return False
     if normalized in _SECRET_KEYS:
         return True
