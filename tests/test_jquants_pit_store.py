@@ -393,6 +393,14 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
     "passwd=credential-value",
     "prefix_auth_code=credential-value",
     "xcustom_token=credential-value",
+    "secret_key=credential-value",
+    "password_hash=credential-value",
+    "api_key_id=credential-value",
+    "auth_code_value=credential-value",
+    "prefix_secret_key=credential-value",
+    "xpassword_hash=credential-value",
+    "SECRET_KEY=credential-value",
+    "api-key-id=credential-value",
 ])
 def test_request_parameter_values_reject_compound_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
