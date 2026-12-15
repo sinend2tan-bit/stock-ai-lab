@@ -706,3 +706,24 @@ def test_injected_store_capacity_failure_leaves_vault_metadata_unchanged():
     assert vault._total_bytes == 0
     assert external_store._objects == {}
     assert external_store._receipts == {}
+
+
+def test_vault_detaches_caller_owned_parser_identity_at_construction():
+    from jquants_lab.raw_payload_store import ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    vault = InMemoryRawPayloadVault(parser_identity=identity)
+    raw = b'{"data":[]}'
+    snap = snapshot(snapshot_id="parser-identity-detach", payload=raw)
+
+    # frozen=True does not prevent deliberate mutation through object.__setattr__.
+    object.__setattr__(identity, "parser_name", "mutated-parser")
+
+    vault.put(snap, raw)
+
+    assert vault._parser_identity.parser_name == "test-pit-parser"
+    assert vault.read_back(snap) == raw
