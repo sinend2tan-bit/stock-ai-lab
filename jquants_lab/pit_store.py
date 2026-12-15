@@ -18,14 +18,14 @@ from typing import Any, Mapping, Sequence
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
                 "access_token", "refresh_token", "secret", "password", "credential"}
 _SECRET_KEY_PARTS = (
-    "apikey", "authorization", "token", "secret", "password",
+    "apikey", "authorization", "token", "secret", "password", "passwd",
     "credential", "cookie", "session", "privatekey", "accesskey",
     "authcode", "authkey", "signature",
 )
 _SECRET_VALUE_PATTERNS = (
     re.compile(
         r"(?i)\b(?:api[_-]?key|apikey|authorization|access[_-]?token|"
-        r"refresh[_-]?token|token|password|passwd|secret|credential"
+        r"refresh[_-]?token|token|password|passwd|auth(?:code|orization)?|secret|credential"
         r"(?:[_-]?[a-z0-9]+)?|cookie|set-cookie|session"
         r"(?:[_-]?(?:id|key|token))?|private[_-]?key|accesskey|"
         r"authcode|signature)\s*[:=]\s*\S+"
