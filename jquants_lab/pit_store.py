@@ -65,7 +65,7 @@ def _normalize_credential_text(value: str) -> str:
 
 def _contains_credential_marker(value: str) -> bool:
     # token_count is a benign numeric filter only; credential-like values remain blocked.
-    if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\\.[0-9]+)?", value):
+    if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
         return False
     if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         return True
