@@ -22,12 +22,20 @@ OTHER_PARSER = ParserIdentity(
 )
 
 
-def store(*parsers, max_payload_bytes=8 * 1024 * 1024, max_total_bytes=32 * 1024 * 1024):
+def store(
+    *parsers,
+    max_payload_bytes=8 * 1024 * 1024,
+    max_total_bytes=32 * 1024 * 1024,
+    max_objects=100_000,
+    max_receipts=100_000,
+):
     supported = frozenset(parsers or (PARSER,))
     return InMemoryRawPayloadStore(
         supported_parsers=supported,
         max_payload_bytes=max_payload_bytes,
         max_total_bytes=max_total_bytes,
+        max_objects=max_objects,
+        max_receipts=max_receipts,
     )
 
 
@@ -334,3 +342,86 @@ def test_purge_then_reput_same_content_issues_fresh_valid_receipt():
     assert len(target._receipts) == 1
     assert len(target._receipt_tokens_by_key) == 1
     assert target.read(replacement) == raw
+
+
+def test_receipt_token_and_issuer_are_checked_by_exact_identity_without_hashing():
+    class ForgedToken:
+        def __hash__(self):
+            raise TypeError("hostile hash must not be called")
+
+        def __eq__(self, other):
+            raise AssertionError("hostile equality must not be called")
+
+    target = store()
+    ref = target.put(b"token-bound", parser_identity=PARSER)
+    object.__setattr__(ref, "_receipt_token", ForgedToken())
+    with pytest.raises(ValueError, match="exact object type"):
+        target.read(ref)
+
+
+@pytest.mark.parametrize(
+    "field,value,match",
+    [
+        ("sha256", type("ForgedString", (str,), {"__eq__": lambda self, other: True})("0" * 64), "sha256"),
+        ("byte_length", type("ForgedInt", (int,), {"__eq__": lambda self, other: True})(11), "byte_length"),
+        ("_issuer_token", object(), "not issued"),
+        ("_receipt_token", object(), "invalid or revoked"),
+    ],
+)
+def test_read_revalidates_all_mutable_reference_fields(field, value, match):
+    target = store()
+    ref = target.put(b"field-check", parser_identity=PARSER)
+    object.__setattr__(ref, field, value)
+    with pytest.raises(ValueError, match=match):
+        target.read(ref)
+
+
+def test_raw_payload_ref_equality_includes_store_and_receipt_identity():
+    raw = b"same-content"
+    first_store = store()
+    second_store = store()
+    first = first_store.put(raw, parser_identity=PARSER)
+    duplicate = first_store.put(raw, parser_identity=PARSER)
+    cross_store = second_store.put(raw, parser_identity=PARSER)
+
+    assert first == duplicate
+    assert hash(first) == hash(duplicate)
+    assert first != cross_store
+    assert len({first, duplicate, cross_store}) == 2
+
+    assert first_store.purge(first) is True
+    replacement = first_store.put(raw, parser_identity=PARSER)
+    assert first != replacement
+    assert len({first, replacement}) == 2
+
+
+def test_object_count_cap_rejects_without_partial_storage():
+    target = store(max_total_bytes=100, max_objects=2, max_receipts=10)
+    target.put(b"a1", parser_identity=PARSER)
+    target.put(b"b2", parser_identity=PARSER)
+    before = (dict(target._objects), dict(target._receipts), dict(target._receipt_tokens_by_key), target._total_bytes)
+
+    with pytest.raises(ValueError, match="object count capacity"):
+        target.put(b"c3", parser_identity=PARSER)
+
+    assert (target._objects, target._receipts, target._receipt_tokens_by_key, target._total_bytes) == before
+
+
+def test_receipt_count_cap_rejects_new_parser_receipt_without_partial_storage():
+    target = store(PARSER, OTHER_PARSER, max_total_bytes=100, max_objects=10, max_receipts=1)
+    raw = b"shared-payload"
+    target.put(raw, parser_identity=PARSER)
+    before = (dict(target._objects), dict(target._receipts), dict(target._receipt_tokens_by_key), target._total_bytes)
+
+    with pytest.raises(ValueError, match="receipt count capacity"):
+        target.put(raw, parser_identity=OTHER_PARSER)
+
+    assert (target._objects, target._receipts, target._receipt_tokens_by_key, target._total_bytes) == before
+
+
+@pytest.mark.parametrize("name", ["max_objects", "max_receipts"])
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5])
+def test_store_rejects_invalid_object_and_receipt_caps(name, bad):
+    kwargs = {name: bad}
+    with pytest.raises(ValueError, match="positive integer"):
+        InMemoryRawPayloadStore(supported_parsers=frozenset({PARSER}), **kwargs)
