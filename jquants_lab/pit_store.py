@@ -17,6 +17,21 @@ from typing import Any, Mapping, Sequence
 
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
                 "access_token", "refresh_token", "secret", "password", "credential"}
+_SECRET_KEY_PARTS = (
+    "api_key", "apikey", "authorization", "token", "secret", "password",
+    "credential", "cookie", "session", "private_key", "privatekey",
+    "accesskey", "authcode", "signature",
+)
+_SECRET_VALUE_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:api[_-]?key|apikey|authorization|access[_-]?token|"
+        r"refresh[_-]?token|token|password|passwd|secret|credential"
+        r"(?:[_-]?[a-z0-9]+)?|cookie|set-cookie|session"
+        r"(?:[_-]?(?:id|key|token))?|private[_-]?key|accesskey|"
+        r"authcode|signature)\s*[:=]\s*\S+"
+    ),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"),
+)
 
 
 def _text(value: Any, field: str) -> str:
@@ -28,7 +43,7 @@ def _text(value: Any, field: str) -> str:
         raise ValueError(f"{field} must not contain whitespace")
     if len(value) > 512:
         raise ValueError(f"{field} exceeds the 512-character safety limit")
-    if re.search(r"(?i)(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|token|password|secret|credential)\s*[:=]", value):
+    if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         raise ValueError(f"{field} must not contain credential-like material")
     return value
 
@@ -52,8 +67,10 @@ def _params_json(params: Mapping[str, Any]) -> str:
     for key, value in params.items():
         name = _text(key, "request_params key")
         lowered = name.lower()
-        if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
+        if lowered in _SECRET_KEYS or any(part in lowered for part in _SECRET_KEY_PARTS):
             raise ValueError("request_params must not contain credentials or secrets")
+        if type(value) is str and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+            raise ValueError(f"request_params[{name!r}] must not contain credential-like material")
         if value is None or type(value) in (str, int, bool):
             clean[name] = value
         elif type(value) is float and math.isfinite(value):
