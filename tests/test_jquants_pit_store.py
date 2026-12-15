@@ -384,3 +384,22 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
     item = snapshot("s0", 0, None, None, b"{}")
     with pytest.raises(ValueError, match="percent-encoding"):
         replace(item, endpoint=endpoint)
+
+
+@pytest.mark.parametrize("value", [
+    "auth_code=credential-value",
+    "auth_key=credential-value",
+    "custom_token=credential-value",
+    "passwd=credential-value",
+    "prefix_auth_code=credential-value",
+    "xcustom_token=credential-value",
+])
+def test_request_parameter_values_reject_compound_credential_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
