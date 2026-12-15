@@ -459,7 +459,7 @@ def test_snapshot_rejects_camel_case_credential_parameter_names(key):
 @pytest.mark.parametrize("key", [
     "authorName", "author_name", "author_id", "secretary",
     "secretaryName", "token_count", "tokenCount", "coauthorName",
-    "authorityName", "pageSize", "sortOrder",
+    "authorityName", "authenticValue", "pageSize", "sortOrder",
 ])
 def test_snapshot_accepts_benign_camel_case_parameter_names(key):
     item = create_retrieval_snapshot(
@@ -493,7 +493,7 @@ def test_request_parameter_values_reject_camel_case_and_secret_token_count_value
 
 @pytest.mark.parametrize("value", [
     "authorName=Alice", "secretaryName=Alice", "coauthorName=Alice",
-    "authorityName=Alice", "pageSize=50", "sortOrder=asc",
+    "authorityName=Alice", "authenticValue=Alice", "pageSize=50", "sortOrder=asc",
     "token_count=42", "tokenCount=42", "token_count=42.5",
 ])
 def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_count(value):
