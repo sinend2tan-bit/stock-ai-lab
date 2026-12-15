@@ -14,13 +14,16 @@ import json
 import math
 import re
 from typing import Any, Mapping, Sequence
+from urllib.parse import unquote
 
-_SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
-                "access_token", "refresh_token", "secret", "password", "credential"}
+_SECRET_KEYS = {
+    "api_key", "apikey", "authorization", "auth", "token", "access_token",
+    "refresh_token", "secret", "password", "credential", "bearer", "basic", "pwd",
+}
 _SECRET_KEY_PARTS = (
-    "apikey", "authorization", "token", "secret", "password", "passwd",
-    "credential", "cookie", "session", "privatekey", "accesskey",
-    "authcode", "authkey", "signature",
+    "apikey", "authorization", "token", "password", "passwd", "credential",
+    "cookie", "session", "privatekey", "accesskey", "authcode", "authkey",
+    "signature", "bearer", "basic", "pwd",
 )
 _SECRET_VALUE_PATTERNS = (
     re.compile(
@@ -33,6 +36,52 @@ _SECRET_VALUE_PATTERNS = (
     ),
     re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"),
 )
+_SECRET_VALUE_NORMALIZED_PATTERNS = (
+    re.compile(
+        r"(?:^|_)(?:api_key|apikey|authorization|access_token|refresh_token|"
+        r"token|password|passwd|secret|credential|cookie|set_cookie|session|"
+        r"private_key|access_key|signature|bearer|basic|pwd)(?:_[a-z0-9]+)*_"
+    ),
+    # Match auth as a token, or as a concatenated prefix/suffix (xauth), but
+    # deliberately do not classify the ordinary word "author" as a secret.
+    re.compile(r"(?:^|_)(?!author)[a-z0-9]*auth(?:_|$)"),
+)
+
+
+def _normalize_credential_text(value: str) -> str:
+    """Decode bounded URL-encoding layers and canonicalize separators."""
+    decoded = value
+    for _ in range(5):
+        next_value = unquote(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    return re.sub(r"[^a-z0-9]+", "_", decoded.casefold()).strip("_")
+
+
+def _contains_credential_marker(value: str) -> bool:
+    if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+        return True
+    normalized = f"_{_normalize_credential_text(value)}_"
+    return any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS)
+
+
+def _is_secret_parameter_name(name: str) -> bool:
+    normalized = _normalize_credential_text(name)
+    # These are ordinary metadata names, not credential labels.
+    if normalized in {"secretary", "token_count"}:
+        return False
+    if normalized in _SECRET_KEYS:
+        return True
+    tokens = normalized.split("_")
+    if any(token in {"auth", "secret"} for token in tokens):
+        return True
+    compact = normalized.replace("_", "")
+    if any(part in compact for part in _SECRET_KEY_PARTS):
+        return True
+    return compact.endswith("auth") or (
+        compact.startswith("auth") and not compact.startswith("author")
+    )
 
 
 def _text(value: Any, field: str) -> str:
@@ -44,7 +93,14 @@ def _text(value: Any, field: str) -> str:
         raise ValueError(f"{field} must not contain whitespace")
     if len(value) > 512:
         raise ValueError(f"{field} exceeds the 512-character safety limit")
-    if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+    # Parameter names have a separate token-aware classifier below so benign
+    # labels such as "author_name", "secretary", and "token_count" stay valid.
+    has_marker = (
+        any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS)
+        if field == "request_params key"
+        else _contains_credential_marker(value)
+    )
+    if has_marker:
         raise ValueError(f"{field} must not contain credential-like material")
     return value
 
@@ -67,11 +123,9 @@ def _params_json(params: Mapping[str, Any]) -> str:
     clean: dict[str, Any] = {}
     for key, value in params.items():
         name = _text(key, "request_params key")
-        lowered = name.lower()
-        normalized = re.sub(r"[^a-z0-9]", "", lowered)
-        if lowered in _SECRET_KEYS or any(part in normalized for part in _SECRET_KEY_PARTS):
+        if _is_secret_parameter_name(name):
             raise ValueError("request_params must not contain credentials or secrets")
-        if type(value) is str and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+        if type(value) is str and _contains_credential_marker(value):
             raise ValueError(f"request_params[{name!r}] must not contain credential-like material")
         if value is None or type(value) in (str, int, bool):
             clean[name] = value
