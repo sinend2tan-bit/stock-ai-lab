@@ -131,6 +131,39 @@ def test_snapshot_fields_reject_string_subclass_values():
         snapshot(snapshot_id=ForgedString("s0"))
 
 
+def test_vault_detaches_snapshot_metadata_from_caller_after_put():
+    raw = b'{"data":[]}'
+    caller_snapshot = snapshot(payload=raw)
+    canonical_snapshot = snapshot(
+        snapshot_id=caller_snapshot.snapshot_id,
+        payload=raw,
+    )
+    vault = InMemoryRawPayloadVault()
+    vault.put(caller_snapshot, raw)
+
+    # frozen dataclasses can still be changed via object.__setattr__.
+    # The vault must retain an independent, validated snapshot identity.
+    object.__setattr__(caller_snapshot, "source", "forged-provider")
+
+    with pytest.raises(RawPayloadVaultError, match="metadata"):
+        vault.read_back(caller_snapshot)
+    assert vault.read_back(canonical_snapshot) == raw
+
+
+def test_vault_revalidates_mutated_snapshot_before_put_without_partial_storage():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    object.__setattr__(snap, "http_status", 500)
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        vault.put(snap, raw)
+
+    assert vault._payloads == {}
+    assert vault._snapshots == {}
+    assert vault._total_bytes == 0
+
+
 def test_vault_does_not_allow_snapshot_id_replacement():
     raw = b'{"data":[]}'
     snap = snapshot(payload=raw)
