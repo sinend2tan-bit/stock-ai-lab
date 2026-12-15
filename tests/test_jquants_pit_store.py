@@ -445,7 +445,7 @@ def test_request_parameter_values_accept_non_secret_metadata(value):
     "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
     "secretKey", "myOAuthValue", "OAuthValue", "MyAuthValue", "auth1Value",
 ])
-def test_snapshot_rejects_camel_case_credential_parameter_names(key):
+def test_snapshot_rejects_camel_case_credential_parameter_names_oauth_variants(key):
     with pytest.raises(ValueError, match="credentials or secrets"):
         create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -625,3 +625,48 @@ def test_request_parameter_values_accept_benign_auth_substrings(value):
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"filter": value}
+
+
+@pytest.mark.parametrize("key", [
+    "secretvalue", "mysecretvalue", "xsecret", "secretx", "authorsecret",
+    "secretarysecret", "coauthorsecret", "tokenvalue", "passwordvalue",
+    "pwdvalue", "xpwd", "cookievalue", "apikeyvalue", "bearerx", "xbearer",
+    "sessionvalue", "signaturevalue",
+    "\uff53\uff45\uff43\uff52\uff45\uff54_key",  # fullwidth secret_key
+    "\uff41\uff55\uff54\uff48_value",  # fullwidth auth_value
+    "\uff54\uff4f\uff4b\uff45\uff4e_value",  # fullwidth token_value
+    "\u0455ecret_key",  # Cyrillic lookalike s
+    "s\u0435cret_key",  # Cyrillic lookalike e
+    "se\u0301cret_key",  # combining acute accent
+    "%252525252573ecret_key",  # six percent-encoding layers: fail closed
+])
+def test_snapshot_rejects_concatenated_and_unicode_credential_names(key):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", [
+    "secretvalue=ABC123", "mysecretvalue=ABC123", "secretx=ABC123",
+    "tokenvalue=ABC123", "passwordvalue=ABC123", "pwdvalue=ABC123",
+    "xpwd=ABC123", "cookievalue=ABC123", "apikeyvalue=ABC123",
+    "bearerx=ABC123", "xbearer=ABC123", "xbearer ABC123",
+    "sessionvalue=ABC123", "signaturevalue=ABC123",
+    "%252525252573ecret_key=abc123",
+    "\uff53\uff45\uff43\uff52\uff45\uff54_key=abc123",
+    "\u0455ecret_key=abc123", "se\u0301cret_key=abc123",
+])
+def test_request_parameter_values_reject_concatenated_and_unicode_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )

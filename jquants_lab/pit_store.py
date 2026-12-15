@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 from urllib.parse import unquote
 
@@ -48,14 +49,45 @@ _SECRET_VALUE_NORMALIZED_PATTERNS = (
 )
 
 
+# Cyrillic/Greek lookalikes that render like ASCII letters in marker names.
+_CONFUSABLE_FOLD = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0455": "s",
+    "\u0456": "i", "\u0458": "j", "\u04bb": "h", "\u043a": "k",
+    "\u043c": "m", "\u043d": "h", "\u0442": "t", "\u0432": "b",
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K",
+    "\u041c": "M", "\u041d": "H", "\u041e": "O", "\u0420": "P",
+    "\u0421": "C", "\u0422": "T", "\u0425": "X", "\u0405": "S",
+    "\u03b1": "a", "\u03bf": "o", "\u03c1": "p", "\u03c4": "t",
+    "\u03bd": "v", "\u03ba": "k", "\u03b9": "i", "\u03c7": "x",
+    "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0397": "H",
+    "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N",
+    "\u039f": "O", "\u03a1": "P", "\u03a4": "T", "\u03a7": "X",
+    "\u0396": "Z",
+})
+
+
+def _fold_unicode(value: str) -> str:
+    """NFKC-fold fullwidth forms, map lookalikes, drop combining marks."""
+    folded = unicodedata.normalize("NFKC", value).translate(_CONFUSABLE_FOLD)
+    decomposed = unicodedata.normalize("NFKD", folded)
+    return "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
+
+
 def _normalize_credential_text(value: str) -> str:
     """Decode bounded URL-encoding layers, split identifier boundaries, and normalize."""
-    decoded = value
+    decoded = _fold_unicode(value)
     for _ in range(5):
-        next_value = unquote(decoded)
+        next_value = _fold_unicode(unquote(decoded))
         if next_value == decoded:
             break
         decoded = next_value
+    else:
+        # Fail closed: encoding layers beyond the bound may hide a marker.
+        if unquote(decoded) != decoded:
+            decoded = f"{decoded}_credential"
     # Preserve word boundaries before casefold erases the uppercase signal.
     decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)
     decoded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", decoded)
@@ -77,6 +109,23 @@ def _has_auth_marker(compact: str) -> bool:
     return "auth" in stripped
 
 
+def _has_compact_credential_marker(compact: str) -> bool:
+    """Same concatenated-marker rule for parameter names and values.
+
+    Benign words that merely contain a marker substring (secretary,
+    author/authority/authentic) are stripped first, so secretaryName and
+    authorName stay valid while secretarysecret / xauthvalue do not.
+    """
+    stripped = compact
+    for benign in ("secretary", "authority", "authentic", "author"):
+        stripped = stripped.replace(benign, "")
+    if any(part in stripped for part in _SECRET_KEY_PARTS):
+        return True
+    if "secret" in stripped:
+        return True
+    return _has_auth_marker(compact)
+
+
 def _contains_credential_marker(value: str) -> bool:
     # token_count is a benign numeric filter only; credential-like values remain blocked.
     if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
@@ -88,9 +137,9 @@ def _contains_credential_marker(value: str) -> bool:
     if any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS):
         return True
     # Keep value-side detection consistent with parameter names for
-    # concatenated forms such as "xauthvalue=..." that have no separator
-    # or camel-case boundary for the normalized patterns to anchor on.
-    return _has_auth_marker(normalized_text.replace("_", ""))
+    # concatenated forms such as "xauthvalue=..." / "tokenvalue=..." that
+    # have no separator or camel-case boundary to anchor on.
+    return _has_compact_credential_marker(normalized_text.replace("_", ""))
 
 
 def _is_secret_parameter_name(name: str) -> bool:
@@ -104,9 +153,7 @@ def _is_secret_parameter_name(name: str) -> bool:
     if any(token in {"auth", "secret"} for token in tokens):
         return True
     compact = normalized.replace("_", "")
-    if any(part in compact for part in _SECRET_KEY_PARTS):
-        return True
-    return _has_auth_marker(compact)
+    return _has_compact_credential_marker(compact)
 
 
 def _text(value: Any, field: str) -> str:
