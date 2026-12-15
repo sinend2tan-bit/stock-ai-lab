@@ -100,11 +100,17 @@ class InMemoryRawPayloadStore:
 
     @staticmethod
     def _parser_key(parser_identity: ParserIdentity) -> tuple[str, str, str]:
-        return (
+        # Read each field once, then validate an isolated value snapshot.
+        # The caller may mutate the original frozen dataclass via object.__setattr__.
+        if type(parser_identity) is not ParserIdentity:
+            raise ValueError("parser_identity must use the exact ParserIdentity type")
+        snapshot = (
             parser_identity.parser_name,
             parser_identity.schema_version,
             parser_identity.build_sha256,
         )
+        ParserIdentity(*snapshot)
+        return snapshot
 
     def put(self, raw_bytes: bytes, *, parser_identity: ParserIdentity) -> RawPayloadRef:
         """Store exact bytes, including empty bodies, and issue a receipt."""
@@ -112,28 +118,32 @@ class InMemoryRawPayloadStore:
             raise ValueError("raw_bytes must be bytes")
         if len(raw_bytes) > self._max_payload_bytes:
             raise ValueError("raw payload exceeds max_payload_bytes")
-        parser_identity = self._detach_parser_identity(parser_identity)
-        self._require_supported_parser(parser_identity)
+        parser_key = self._parser_key(parser_identity)
+        if parser_key not in self._supported_parser_keys:
+            raise ValueError("unsupported parser identity")
+        # Return a detached value object; later mutation of the caller's
+        # original instance cannot invalidate or rewrite the issued receipt.
+        parser_snapshot = ParserIdentity(*parser_key)
         digest = hashlib.sha256(raw_bytes).hexdigest()
         with self._lock:
             existing = self._objects.get(digest)
             if existing is not None and existing != raw_bytes:
                 raise ValueError("content-address collision; overwrite refused")
-            if existing is None:
-                if self._total_bytes + len(raw_bytes) > self._max_total_bytes:
-                    raise ValueError("store capacity exceeded")
-                self._objects[digest] = raw_bytes
-                self._total_bytes += len(raw_bytes)
-            receipt_key = (digest, self._parser_key(parser_identity))
+            if existing is None and self._total_bytes + len(raw_bytes) > self._max_total_bytes:
+                raise ValueError("store capacity exceeded")
+            receipt_key = (digest, parser_key)
             receipt_token = self._receipt_tokens_by_key.get(receipt_key)
             if receipt_token is None:
                 receipt_token = object()
                 self._receipt_tokens_by_key[receipt_key] = receipt_token
-                self._receipts[receipt_token] = (digest, len(raw_bytes), self._parser_key(parser_identity))
+                self._receipts[receipt_token] = (digest, len(raw_bytes), parser_key)
+            if existing is None:
+                self._objects[digest] = raw_bytes
+                self._total_bytes += len(raw_bytes)
             return RawPayloadRef(
                 sha256=digest,
                 byte_length=len(raw_bytes),
-                parser_identity=parser_identity,
+                parser_identity=parser_snapshot,
                 _issuer_token=self._issuer_token,
                 _receipt_token=receipt_token,
             )
@@ -185,24 +195,11 @@ class InMemoryRawPayloadStore:
         if ref._issuer_token is not self._issuer_token:
             raise ValueError("raw payload receipt was not issued by this store")
         receipt = self._receipts.get(ref._receipt_token)
-        if type(ref.parser_identity) is not ParserIdentity:
-            raise ValueError("parser_identity must use the exact ParserIdentity type")
         expected = (ref.sha256, ref.byte_length, self._parser_key(ref.parser_identity))
         if receipt is None or receipt != expected:
             raise ValueError("raw payload receipt is invalid or revoked")
         self._require_supported_parser(ref.parser_identity)
         return receipt
-
-    @staticmethod
-    def _detach_parser_identity(parser_identity: ParserIdentity) -> ParserIdentity:
-        """Snapshot and revalidate caller-owned metadata before store mutation."""
-        if type(parser_identity) is not ParserIdentity:
-            raise ValueError("parser_identity must use the exact ParserIdentity type")
-        return ParserIdentity(
-            parser_name=parser_identity.parser_name,
-            schema_version=parser_identity.schema_version,
-            build_sha256=parser_identity.build_sha256,
-        )
 
     def _require_supported_parser(self, parser_identity: ParserIdentity) -> None:
         if type(parser_identity) is not ParserIdentity:
