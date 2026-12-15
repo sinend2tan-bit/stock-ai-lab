@@ -45,6 +45,47 @@ def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
         )
 
 
+def test_snapshot_preserves_non_secret_filter_parameter_value():
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": "price>10"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": "price>10"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter": "Bearer abcdefghijklmnop"},
+        {"filter": "Bearer x"},
+        {"filter": "Basic YWJjZGVmZ2hpamts"},
+        {"filter": "api_key=secret-value"},
+        {"filter": "authorization: Bearer abcdefghijklmnop"},
+        {"filter": "password: secret-value"},
+        {"filter": "https://example.invalid/data?access_token=secret-value"},
+        {"filter": "cookie=secret-value"},
+        {"filter": "session_id=secret-value"},
+        {"filter": "private_key=secret-value"},
+        {"filter": "accessKey=secret-value"},
+        {"filter": "authCode=secret-value"},
+        {"filter": "credential_id=secret-value"},
+        {"filter": "signature=secret-value"},
+    ],
+)
+def test_snapshot_rejects_credential_material_in_benign_request_parameter_values(params):
+    with pytest.raises(ValueError, match="credential-like material"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params=params,
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
 @pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
 def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
     with pytest.raises(ValueError, match="UTC"):
@@ -265,3 +306,18 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
     second = snapshot("s1", 1, "cursor-1", None, b'{"page":1}', retrieved="2024-01-02T00:01:00Z")
     with pytest.raises(ValueError, match="retrieval times move backwards"):
         validate_snapshot_chain([first, second])
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["cookie", "session_id", "private_key", "accessKey", "authCode", "credential_id", "signature"],
+)
+def test_snapshot_rejects_credential_bearing_parameter_names(key):
+    with pytest.raises(ValueError, match="must not contain credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
