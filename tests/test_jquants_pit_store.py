@@ -316,11 +316,12 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
     [
         "cookie", "session_id", "private_key", "accessKey", "authCode",
         "credential_id", "signature", "api-key", "access_key", "auth_code",
-        "private-key",
+        "private-key", "my_auth", "auth_value", "user_auth", "xauth",
+        "bearer", "pwd", "auth%5Fvalue",
     ],
 )
 def test_snapshot_rejects_credential_bearing_parameter_names(key):
-    with pytest.raises(ValueError, match="must not contain credentials or secrets"):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
@@ -330,15 +331,16 @@ def test_snapshot_rejects_credential_bearing_parameter_names(key):
         )
 
 
-def test_snapshot_accepts_non_secret_author_parameter_name():
+@pytest.mark.parametrize("key", ["author_name", "author_id", "secretary", "token_count"])
+def test_snapshot_accepts_non_secret_parameter_names(key):
     item = create_retrieval_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
-        api_version="v2", endpoint="/bars", request_params={"author_name": "example"},
+        api_version="v2", endpoint="/bars", request_params={key: "example"},
         page_index=0, cursor_in=None, cursor_out=None,
         retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
         raw_payload=b"{}", parser_version="p1",
     )
-    assert json.loads(item.request_params_json) == {"author_name": "example"}
+    assert json.loads(item.request_params_json) == {key: "example"}
 
 
 
@@ -401,6 +403,15 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
     "xpassword_hash=credential-value",
     "SECRET_KEY=credential-value",
     "api-key-id=credential-value",
+    "secret%5Fkey%3Dcredential-value",
+    '"secret_key":"credential-value"',
+    "secret.key=credential-value",
+    "secret__key=credential-value",
+    "bearer:credential-value",
+    "pwd:credential-value",
+    "auth code=credential-value",
+    "secret%255Fkey%253Dcredential-value",
+    "secret_key=",
 ])
 def test_request_parameter_values_reject_compound_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
@@ -411,3 +422,20 @@ def test_request_parameter_values_reject_compound_credential_markers(value):
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
             raw_payload=b"{}", parser_version="p1",
         )
+
+
+
+@pytest.mark.parametrize("value", [
+    "author_name=Alice",
+    "author_id=42",
+    "secretary=Alice",
+])
+def test_request_parameter_values_accept_non_secret_metadata(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}
