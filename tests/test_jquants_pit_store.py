@@ -32,6 +32,7 @@ def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
 
 @pytest.mark.parametrize("params", [
     {"api_key": "secret"}, {"Authorization": "Bearer secret"},
+    {"passwd": "ordinary"},
     {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
 ])
 def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
@@ -71,6 +72,8 @@ def test_snapshot_preserves_non_secret_filter_parameter_value():
         {"filter": "private_key=secret-value"},
         {"filter": "accessKey=secret-value"},
         {"filter": "authCode=secret-value"},
+        {"filter": "auth=credential-value"},
+        {"filter": "AUTH:credential-value"},
         {"filter": "credential_id=secret-value"},
         {"filter": "signature=secret-value"},
     ],
