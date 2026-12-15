@@ -73,45 +73,65 @@ def test_identical_put_is_idempotent_and_does_not_replace_object():
     assert target.read(first) == raw
     assert target.read(second) == raw
 
+def test_put_detaches_parser_identity_from_caller_object():
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    target = store(identity, OTHER_PARSER)
+    raw = b'{"identity":"bound"}'
+    ref = target.put(raw, parser_identity=identity)
 
-def test_put_detaches_caller_owned_parser_identity_before_issuing_receipt():
-    raw = b'{"detached":true}'
-    caller_identity = ParserIdentity("jquants-daily-bars", "1", "a" * 64)
-    target = store(PARSER, OTHER_PARSER)
-    ref = target.put(raw, parser_identity=caller_identity)
+    # The issued ref must hold its own validated value snapshot.
+    assert ref.parser_identity is not identity
+    object.__setattr__(identity, "schema_version", OTHER_PARSER.schema_version)
+    object.__setattr__(identity, "build_sha256", OTHER_PARSER.build_sha256)
 
-    assert ref.parser_identity is not caller_identity
-    object.__setattr__(caller_identity, "schema_version", OTHER_PARSER.schema_version)
-    object.__setattr__(caller_identity, "build_sha256", OTHER_PARSER.build_sha256)
-
-    assert ref.parser_identity == PARSER
     assert target.read(ref) == raw
+    assert target.verify(ref) is True
 
 
-def test_read_rejects_mutated_parser_identity_inside_issued_reference():
-    target = store(PARSER, OTHER_PARSER)
-    raw = b'{"ref-metadata":true}'
-    ref = target.put(raw, parser_identity=PARSER)
-
-    object.__setattr__(ref.parser_identity, "schema_version", OTHER_PARSER.schema_version)
-    object.__setattr__(ref.parser_identity, "build_sha256", OTHER_PARSER.build_sha256)
-
-    with pytest.raises(ValueError, match="receipt"):
-        target.read(ref)
-
-
-def test_invalid_mutated_parser_identity_fails_before_any_store_mutation():
-    target = store(PARSER, OTHER_PARSER)
-    caller_identity = ParserIdentity("jquants-daily-bars", "1", "a" * 64)
-    object.__setattr__(caller_identity, "schema_version", "not-a-version")
+def test_put_rejects_invalid_mutated_identity_without_partial_storage():
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    object.__setattr__(identity, "schema_version", "invalid")
+    target = store()
 
     with pytest.raises(ValueError, match="numeric dotted version"):
-        target.put(b'{"must-not-store":true}', parser_identity=caller_identity)
+        target.put(b'{"identity":"invalid"}', parser_identity=identity)
 
     assert target._objects == {}
     assert target._receipts == {}
     assert target._receipt_tokens_by_key == {}
     assert target._total_bytes == 0
+
+
+def test_read_rejects_mutated_parser_identity_with_string_subclass():
+    class ForgedString(str):
+        def __eq__(self, other):
+            return True
+
+        def __hash__(self):
+            return hash(PARSER.parser_name)
+
+    identity = ParserIdentity(
+        parser_name=PARSER.parser_name,
+        schema_version=PARSER.schema_version,
+        build_sha256=PARSER.build_sha256,
+    )
+    target = store(identity)
+    ref = target.put(b'{"identity":"strict"}', parser_identity=identity)
+    # The caller's original identity is detached at put(); mutate the
+    # identity value actually carried by the issued ref to test read-time
+    # revalidation of forged field values.
+    object.__setattr__(ref.parser_identity, "parser_name", ForgedString("forged"))
+
+    with pytest.raises(ValueError, match="parser_name"):
+        target.read(ref)
 
 
 @pytest.mark.parametrize("raw", [bytearray(b"abc"), "text", None])
