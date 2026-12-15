@@ -505,3 +505,63 @@ def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_cou
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"filter": value}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
+        "secretKey", "myOAuthValue", "apiKeyValue", "accessTokenValue",
+    ],
+)
+def test_snapshot_rejects_camel_case_credential_parameter_names(key):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "authValue=credential-value", "secretKey=credential-value",
+        "tokenValue=credential-value", "apiKeyValue=credential-value",
+        "myOAuthValue=credential-value", "accessTokenValue=credential-value",
+    ],
+)
+def test_request_parameter_values_reject_camel_case_credential_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", ["token_count=42", "tokenCount=42"])
+def test_request_parameter_values_allow_numeric_token_count_only(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}
+
+
+def test_request_parameter_values_reject_non_numeric_token_count():
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": "tokenCount=credential-value"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
