@@ -49,6 +49,7 @@ def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
     "params",
     [
         {"filter": "Bearer abcdefghijklmnop"},
+        {"filter": "Bearer x"},
         {"filter": "Basic YWJjZGVmZ2hpamts"},
         {"filter": "api_key=secret-value"},
         {"filter": "authorization: Bearer abcdefghijklmnop"},
