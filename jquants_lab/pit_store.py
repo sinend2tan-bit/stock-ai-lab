@@ -102,8 +102,9 @@ class RetrievalSnapshot:
     def __post_init__(self) -> None:
         if type(self) is not RetrievalSnapshot:
             raise ValueError("snapshot must use the exact RetrievalSnapshot type")
-        if type(self.endpoint) is not str or not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
-            raise ValueError("endpoint must be a path without query strings or fragments")
+        if (type(self.endpoint) is not str or not self.endpoint.startswith("/")
+                or "?" in self.endpoint or "#" in self.endpoint or "%" in self.endpoint):
+            raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
         for key in ("snapshot_id", "request_id", "source", "api_version",
                     "endpoint", "request_fingerprint", "parser_version"):
             _text(getattr(self, key), key)
@@ -113,8 +114,9 @@ class RetrievalSnapshot:
             _text(self.cursor_in, "cursor_in")
         if self.cursor_out is not None:
             _text(self.cursor_out, "cursor_out")
-        if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
-            raise ValueError("endpoint must be a path without query strings or fragments")
+        if (not self.endpoint.startswith("/") or "?" in self.endpoint
+                or "#" in self.endpoint or "%" in self.endpoint):
+            raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
         if type(self.http_status) is not int or not 200 <= self.http_status <= 299:
             raise ValueError("http_status must be a successful 2xx response")
@@ -145,8 +147,9 @@ def create_retrieval_snapshot(
     http_status: int, raw_payload: bytes, parser_version: str,
 ) -> RetrievalSnapshot:
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
-    if type(endpoint) is not str or not endpoint.startswith("/") or "?" in endpoint or "#" in endpoint:
-        raise ValueError("endpoint must be a path without query strings or fragments")
+    if (type(endpoint) is not str or not endpoint.startswith("/")
+            or "?" in endpoint or "#" in endpoint or "%" in endpoint):
+        raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
     for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
                         ("source", source), ("api_version", api_version),
                         ("endpoint", endpoint), ("parser_version", parser_version)):
