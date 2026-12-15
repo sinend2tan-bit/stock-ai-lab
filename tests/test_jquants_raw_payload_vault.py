@@ -589,3 +589,23 @@ def test_parser_rejects_credential_like_availability_evidence_reference():
             source_available_at_utc="2024-01-01T00:00:00Z",
             availability_evidence_ref="https://example.invalid/proof?token=secret",
         )
+
+
+def test_vault_normalizes_excessive_snapshot_metadata_nesting_without_partial_storage():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    # Simulate an object mutated after construction; replace() re-runs the
+    # RetrievalSnapshot validator, whose JSON decoder can raise RecursionError.
+    object.__setattr__(
+        snap,
+        "request_params_json",
+        "[" * 10000 + "0" + "]" * 10000,
+    )
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="metadata failed revalidation"):
+        vault.put(snap, raw)
+
+    assert vault._payloads == {}
+    assert vault._snapshots == {}
+    assert vault._total_bytes == 0
