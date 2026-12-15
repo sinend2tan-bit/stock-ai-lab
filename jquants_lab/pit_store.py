@@ -18,9 +18,9 @@ from typing import Any, Mapping, Sequence
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
                 "access_token", "refresh_token", "secret", "password", "credential"}
 _SECRET_KEY_PARTS = (
-    "api_key", "apikey", "authorization", "token", "secret", "password",
-    "credential", "cookie", "session", "private_key", "privatekey",
-    "accesskey", "authcode", "signature",
+    "apikey", "authorization", "token", "secret", "password",
+    "credential", "cookie", "session", "privatekey", "accesskey",
+    "authcode", "authkey", "signature",
 )
 _SECRET_VALUE_PATTERNS = (
     re.compile(
@@ -67,7 +67,8 @@ def _params_json(params: Mapping[str, Any]) -> str:
     for key, value in params.items():
         name = _text(key, "request_params key")
         lowered = name.lower()
-        if lowered in _SECRET_KEYS or any(part in lowered for part in _SECRET_KEY_PARTS):
+        normalized = re.sub(r"[^a-z0-9]", "", lowered)
+        if lowered in _SECRET_KEYS or any(part in normalized for part in _SECRET_KEY_PARTS):
             raise ValueError("request_params must not contain credentials or secrets")
         if type(value) is str and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
             raise ValueError(f"request_params[{name!r}] must not contain credential-like material")
