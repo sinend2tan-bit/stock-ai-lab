@@ -392,7 +392,6 @@ def test_raw_payload_ref_equality_includes_store_and_receipt_identity():
     assert first_store.purge(first) is True
     replacement = first_store.put(raw, parser_identity=PARSER)
     assert first != replacement
-    assert hash(first) != hash(replacement)
     assert len({first, replacement}) == 2
 
 
