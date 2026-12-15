@@ -12,6 +12,18 @@ import threading
 from dataclasses import replace
 from typing import Any
 
+from .raw_payload_store import (
+    InMemoryRawPayloadStore,
+    ParserIdentity,
+    RawPayloadRef,
+)
+
+_SYNTHETIC_PARSER_IDENTITY = ParserIdentity(
+    parser_name="jquants-pit-parser",
+    schema_version="1",
+    build_sha256=hashlib.sha256(b"synthetic-jquants-pit-parser-identity-v1").hexdigest(),
+)
+
 from .pit_store import (
     EventObservation,
     RetrievalSnapshot,
@@ -29,12 +41,13 @@ class RawPayloadVaultError(ValueError):
 
 
 class InMemoryRawPayloadVault:
-    """Process-local, write-once store for exact raw response bytes.
+    """Process-local, write-once snapshot index over a bounded content-addressed byte store.
 
-    The vault retains immutable bytes and the exact frozen snapshot metadata
-    keyed by snapshot ID. read_back verifies metadata identity, byte count,
-    and digest again before returning the exact bytes. Process exit destroys
-    all contents.
+    The vault retains exact frozen snapshot metadata and store-issued receipts
+    keyed by snapshot ID. The underlying bounded store owns exact immutable bytes,
+    issues non-transferable receipts, and rechecks integrity on every read.
+    Process exit destroys all contents. The default parser identity is synthetic
+    declared metadata, not evidence that a parser build actually executed.
     """
 
     def __init__(
@@ -43,6 +56,8 @@ class InMemoryRawPayloadVault:
         max_payload_bytes: int = 8 * 1024 * 1024,
         max_total_bytes: int = 32 * 1024 * 1024,
         max_snapshots: int = 10_000,
+        payload_store: InMemoryRawPayloadStore | None = None,
+        parser_identity: ParserIdentity = _SYNTHETIC_PARSER_IDENTITY,
     ) -> None:
         if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
             raise RawPayloadVaultError("max_payload_bytes must be a positive integer")
@@ -50,12 +65,22 @@ class InMemoryRawPayloadVault:
             raise RawPayloadVaultError("max_total_bytes must be a positive integer")
         if type(max_snapshots) is not int or max_snapshots <= 0:
             raise RawPayloadVaultError("max_snapshots must be a positive integer")
+        if type(parser_identity) is not ParserIdentity:
+            raise RawPayloadVaultError("parser_identity must be an exact ParserIdentity")
+        if payload_store is not None and type(payload_store) is not InMemoryRawPayloadStore:
+            raise RawPayloadVaultError("payload_store must be an InMemoryRawPayloadStore")
         self._max_payload_bytes = max_payload_bytes
         self._max_total_bytes = max_total_bytes
         self._max_snapshots = max_snapshots
         self._total_bytes = 0
         self._lock = threading.RLock()
-        self._payloads: dict[str, bytes] = {}
+        self._payload_store = payload_store or InMemoryRawPayloadStore(
+            supported_parsers=frozenset({parser_identity}),
+            max_payload_bytes=max_payload_bytes,
+            max_total_bytes=max_total_bytes,
+        )
+        self._parser_identity = parser_identity
+        self._payload_refs: dict[str, RawPayloadRef] = {}
         self._snapshots: dict[str, RetrievalSnapshot] = {}
 
     @staticmethod
@@ -88,7 +113,14 @@ class InMemoryRawPayloadVault:
                 raise RawPayloadVaultError("vault snapshot capacity exceeded")
             if self._total_bytes + len(raw_payload) > self._max_total_bytes:
                 raise RawPayloadVaultError("vault total byte capacity exceeded")
-            self._payloads[snapshot_copy.snapshot_id] = raw_payload
+            try:
+                payload_ref = self._payload_store.put(
+                    raw_payload,
+                    parser_identity=self._parser_identity,
+                )
+            except ValueError as exc:
+                raise RawPayloadVaultError(f"raw payload custody store rejected bytes: {exc}") from exc
+            self._payload_refs[snapshot_copy.snapshot_id] = payload_ref
             self._snapshots[snapshot_copy.snapshot_id] = snapshot_copy
             self._total_bytes += len(raw_payload)
         return digest
@@ -102,9 +134,13 @@ class InMemoryRawPayloadVault:
                 raise RawPayloadVaultError("raw payload is not present in this process")
             if snapshot_copy != stored_snapshot:
                 raise RawPayloadVaultError("snapshot metadata does not match stored snapshot identity")
-            raw_payload = self._payloads.get(snapshot_copy.snapshot_id)
-            if raw_payload is None:
-                raise RawPayloadVaultError("raw payload bytes are missing for the stored snapshot")
+            payload_ref = self._payload_refs.get(snapshot_copy.snapshot_id)
+            if payload_ref is None:
+                raise RawPayloadVaultError("raw payload receipt is missing for the stored snapshot")
+            try:
+                raw_payload = self._payload_store.read(payload_ref)
+            except ValueError as exc:
+                raise RawPayloadVaultError(f"raw payload receipt failed verification: {exc}") from exc
             if len(raw_payload) != snapshot_copy.raw_payload_bytes:
                 raise RawPayloadVaultError("stored raw payload byte count no longer matches snapshot")
             digest = hashlib.sha256(raw_payload).hexdigest()
