@@ -45,6 +45,28 @@ def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
         )
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter": "Bearer abcdefghijklmnop"},
+        {"filter": "Basic YWJjZGVmZ2hpamts"},
+        {"filter": "api_key=secret-value"},
+        {"filter": "authorization: Bearer abcdefghijklmnop"},
+        {"filter": "password: secret-value"},
+        {"filter": "https://example.invalid/data?access_token=secret-value"},
+    ],
+)
+def test_snapshot_rejects_credential_material_in_benign_request_parameter_values(params):
+    with pytest.raises(ValueError, match="credential-like material"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params=params,
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
 @pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
 def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
     with pytest.raises(ValueError, match="UTC"):
