@@ -224,7 +224,7 @@ def test_vault_read_back_revalidates_the_stored_bytes():
     vault.put(snap, raw)
     vault._payload_store._objects[vault._payload_refs[snap.snapshot_id].sha256] = b'{"data":[9]}'
 
-    with pytest.raises(RawPayloadVaultError, match="byte count|SHA-256"):
+    with pytest.raises(RawPayloadVaultError, match="byte count|byte length|SHA-256"):
         vault.read_back(snap)
 
 
