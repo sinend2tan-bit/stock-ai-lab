@@ -74,6 +74,46 @@ def test_identical_put_is_idempotent_and_does_not_replace_object():
     assert target.read(second) == raw
 
 
+def test_put_detaches_caller_owned_parser_identity_before_issuing_receipt():
+    raw = b'{"detached":true}'
+    caller_identity = ParserIdentity("jquants-daily-bars", "1", "a" * 64)
+    target = store(PARSER, OTHER_PARSER)
+    ref = target.put(raw, parser_identity=caller_identity)
+
+    assert ref.parser_identity is not caller_identity
+    object.__setattr__(caller_identity, "schema_version", OTHER_PARSER.schema_version)
+    object.__setattr__(caller_identity, "build_sha256", OTHER_PARSER.build_sha256)
+
+    assert ref.parser_identity == PARSER
+    assert target.read(ref) == raw
+
+
+def test_read_rejects_mutated_parser_identity_inside_issued_reference():
+    target = store(PARSER, OTHER_PARSER)
+    raw = b'{"ref-metadata":true}'
+    ref = target.put(raw, parser_identity=PARSER)
+
+    object.__setattr__(ref.parser_identity, "schema_version", OTHER_PARSER.schema_version)
+    object.__setattr__(ref.parser_identity, "build_sha256", OTHER_PARSER.build_sha256)
+
+    with pytest.raises(ValueError, match="receipt"):
+        target.read(ref)
+
+
+def test_invalid_mutated_parser_identity_fails_before_any_store_mutation():
+    target = store(PARSER, OTHER_PARSER)
+    caller_identity = ParserIdentity("jquants-daily-bars", "1", "a" * 64)
+    object.__setattr__(caller_identity, "schema_version", "not-a-version")
+
+    with pytest.raises(ValueError, match="numeric dotted version"):
+        target.put(b'{"must-not-store":true}', parser_identity=caller_identity)
+
+    assert target._objects == {}
+    assert target._receipts == {}
+    assert target._receipt_tokens_by_key == {}
+    assert target._total_bytes == 0
+
+
 @pytest.mark.parametrize("raw", [bytearray(b"abc"), "text", None])
 def test_put_rejects_non_bytes_payload(raw):
     with pytest.raises(ValueError, match="must be bytes"):
