@@ -265,3 +265,58 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
     second = snapshot("s1", 1, "cursor-1", None, b'{"page":1}', retrieved="2024-01-02T00:01:00Z")
     with pytest.raises(ValueError, match="retrieval times move backwards"):
         validate_snapshot_chain([first, second])
+
+
+@pytest.mark.parametrize("value", [
+    "Bearer credential-value",
+    "authCode=credential-value",
+    "credential_id=credential-value",
+    "accessKey=credential-value",
+    "private_key=credential-value",
+    "session_id=credential-value",
+    "cookie=credential-value",
+    "signature=credential-value",
+    "api_key=credential-value",
+    "secret:credential-value",
+    "password=credential-value",
+])
+def test_request_parameter_values_reject_credential_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("key", [
+    "authCode", "credential_id", "accessKey", "private_key",
+    "session_id", "cookie", "signature",
+])
+def test_request_parameter_keys_reject_additional_credential_names(key):
+    with pytest.raises(ValueError, match="credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("endpoint", [
+    "/bars/%3Ftoken%3Dsecret",
+    "/bars/%23fragment",
+    "/bars/%3fquery",
+])
+def test_snapshot_rejects_encoded_query_and_fragment_delimiters(endpoint):
+    with pytest.raises(ValueError, match="encoded delimiters"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint=endpoint, request_params={},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
