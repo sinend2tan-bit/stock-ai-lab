@@ -17,6 +17,10 @@ from typing import Any, Mapping, Sequence
 
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
                 "access_token", "refresh_token", "secret", "password", "credential"}
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"(?i)\\b(?:api[_-]?key|apikey|authorization|access[_-]?token|refresh[_-]?token|token|password|secret|credential)\\s*[:=]\\s*\\S+"),
+    re.compile(r"(?i)\\b(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{8,}"),
+)
 
 
 def _text(value: Any, field: str) -> str:
@@ -54,6 +58,8 @@ def _params_json(params: Mapping[str, Any]) -> str:
         lowered = name.lower()
         if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
             raise ValueError("request_params must not contain credentials or secrets")
+        if type(value) is str and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+            raise ValueError(f"request_params[{name!r}] must not contain credential-like material")
         if value is None or type(value) in (str, int, bool):
             clean[name] = value
         elif type(value) is float and math.isfinite(value):
