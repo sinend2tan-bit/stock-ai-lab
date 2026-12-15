@@ -126,7 +126,7 @@ class RetrievalSnapshot:
             raise ValueError("raw_payload_sha256 must be lowercase SHA-256 hex")
         try:
             parsed_params = json.loads(self.request_params_json)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise ValueError("request_params_json must be canonical JSON") from exc
         if _params_json(parsed_params) != self.request_params_json:
             raise ValueError("request_params_json must be canonical JSON")
