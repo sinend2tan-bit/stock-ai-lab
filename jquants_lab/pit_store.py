@@ -12,15 +12,40 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import re
 from typing import Any, Mapping, Sequence
 
-_SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
-                "access_token", "refresh_token", "secret", "password", "credential"}
+_SECRET_KEYS = {
+    "api_key", "apikey", "authorization", "auth", "authcode", "token",
+    "access_token", "accesskey", "refresh_token", "secret", "password",
+    "passwd", "credential", "credential_id", "private_key", "session_id",
+    "cookie", "signature",
+}
+_SECRET_VALUE_PATTERN = re.compile(
+    r"(?i)(?:"
+    r"api[_-]?key|apikey|authorization|auth(?:code|orization)?|"
+    r"access[_-]?(?:token|key)|refresh[_-]?token|token|password|passwd|"
+    r"secret|credential(?:[_-]?id)?|private[_-]?key|session[_-]?id|"
+    r"cookie|signature"
+    r")\s*[:=]|\bbearer\s+\S+"
+)
+
+
+def _reject_credential_material(value: str, field: str) -> None:
+    if _SECRET_VALUE_PATTERN.search(value):
+        raise ValueError(f"{field} must not contain credential-like material")
 
 
 def _text(value: Any, field: str) -> str:
     if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"{field} must be a non-empty trimmed string")
+    if any(ord(char) < 32 or ord(char) == 127 or ord(char) in (0x2028, 0x2029) for char in value):
+        raise ValueError(f"{field} must not contain control or line-separator characters")
+    if any(char.isspace() for char in value):
+        raise ValueError(f"{field} must not contain whitespace")
+    if len(value) > 512:
+        raise ValueError(f"{field} exceeds the 512-character safety limit")
+    _reject_credential_material(value, field)
     return value
 
 
@@ -43,9 +68,16 @@ def _params_json(params: Mapping[str, Any]) -> str:
     for key, value in params.items():
         name = _text(key, "request_params key")
         lowered = name.lower()
-        if lowered in _SECRET_KEYS or any(part in lowered for part in ("api_key", "apikey", "authorization", "token", "secret", "password")):
+        if lowered in _SECRET_KEYS or any(part in lowered for part in (
+            "api_key", "apikey", "authorization", "authcode", "token", "accesskey",
+            "secret", "password", "passwd", "credential", "private_key",
+            "session_id", "cookie", "signature",
+        )):
             raise ValueError("request_params must not contain credentials or secrets")
-        if value is None or type(value) in (str, int, bool):
+        if type(value) is str:
+            _reject_credential_material(value, f"request_params[{name!r}]")
+            clean[name] = value
+        elif value is None or type(value) in (int, bool):
             clean[name] = value
         elif type(value) is float and math.isfinite(value):
             clean[name] = value
@@ -75,15 +107,19 @@ class RetrievalSnapshot:
     def __post_init__(self) -> None:
         if type(self) is not RetrievalSnapshot:
             raise ValueError("snapshot must use the exact RetrievalSnapshot type")
+        if (type(self.endpoint) is not str or not self.endpoint.startswith("/")
+                or "?" in self.endpoint or "#" in self.endpoint
+                or "%" in self.endpoint):
+            raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
         for key in ("snapshot_id", "request_id", "source", "api_version",
                     "endpoint", "request_fingerprint", "parser_version"):
             _text(getattr(self, key), key)
         if type(self.page_index) is not int or self.page_index < 0:
             raise ValueError("page_index must be a non-negative integer")
-        if self.cursor_in is not None and (type(self.cursor_in) is not str or not self.cursor_in):
-            raise ValueError("cursor_in must be a non-empty string or None")
-        if self.cursor_out is not None and (type(self.cursor_out) is not str or not self.cursor_out):
-            raise ValueError("cursor_out must be a non-empty string or None")
+        if self.cursor_in is not None:
+            _text(self.cursor_in, "cursor_in")
+        if self.cursor_out is not None:
+            _text(self.cursor_out, "cursor_out")
         if not self.endpoint.startswith("/") or "?" in self.endpoint or "#" in self.endpoint:
             raise ValueError("endpoint must be a path without query strings or fragments")
         _utc(self.retrieved_at_utc, "retrieved_at_utc")
@@ -116,12 +152,14 @@ def create_retrieval_snapshot(
     http_status: int, raw_payload: bytes, parser_version: str,
 ) -> RetrievalSnapshot:
     """Create metadata for one immutable response page; raw bytes remain caller-owned."""
+    if (type(endpoint) is not str or not endpoint.startswith("/")
+            or "?" in endpoint or "#" in endpoint
+            or "%" in endpoint):
+        raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
     for name, value in (("snapshot_id", snapshot_id), ("request_id", request_id),
                         ("source", source), ("api_version", api_version),
                         ("endpoint", endpoint), ("parser_version", parser_version)):
         _text(value, name)
-    if not endpoint.startswith("/") or "?" in endpoint or "#" in endpoint:
-        raise ValueError("endpoint must be a path without query strings or fragments")
     params = _params_json(request_params)
     fingerprint = hashlib.sha256(json.dumps(
         [source, api_version, endpoint, params], ensure_ascii=False,
@@ -160,13 +198,22 @@ class EventObservation:
             raise ValueError("observation must use the exact EventObservation type")
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
+        if re.fullmatch(r"[0-9A-Z]{4,5}", self.code) is None:
+            raise ValueError("code must be a canonical 4- or 5-character uppercase alphanumeric J-Quants security code")
         factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
+        if len(factor_token) > 64:
+            raise ValueError("adjustment_factor_token exceeds the 64-character safety limit")
         try:
             factor = Decimal(factor_token)
         except (InvalidOperation, ValueError) as exc:
             raise ValueError("adjustment_factor_token must be a positive finite decimal token") from exc
         if not factor.is_finite() or factor <= 0:
             raise ValueError("adjustment_factor_token must be a positive finite decimal token")
+        factor_tuple = factor.as_tuple()
+        if len(factor_tuple.digits) > 32 or not -32 <= factor_tuple.exponent <= 32:
+            raise ValueError("adjustment_factor_token exceeds bounded precision or exponent limits")
+        if not -32 <= factor.adjusted() <= 32:
+            raise ValueError("adjustment_factor_token magnitude exceeds the supported numeric range")
         _text(self.parser_version, "parser_version")
         if type(self.record_ordinal) is not int or self.record_ordinal < 0:
             raise ValueError("record_ordinal must be a non-negative integer")

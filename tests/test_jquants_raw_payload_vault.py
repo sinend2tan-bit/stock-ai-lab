@@ -442,3 +442,117 @@ def test_vault_capacity_is_atomic_under_concurrent_zero_byte_puts():
     assert len(vault._snapshots) == 1
     assert len(vault._payloads) == 1
     assert vault._total_bytes == 0
+
+
+
+def test_parser_converts_excessive_json_nesting_to_vault_error():
+    nested = b"[" * 10000 + b"0" + b"]" * 10000
+    raw = b'{"data":[' + nested + b"]}"
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="nesting limits"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("snapshot_id", "snap-1\nsecret=leak"),
+        ("request_id", "request-1\nsecret=leak"),
+        ("parser_version", "parser-1\nsecret=leak"),
+    ],
+)
+def test_snapshot_identifiers_reject_control_characters(field, value):
+    kwargs = {
+        "snapshot_id": "s0",
+        "payload": b'{"data":[]}',
+    }
+    if field == "snapshot_id":
+        kwargs[field] = value
+    else:
+        raw = kwargs.pop("payload")
+        base = snapshot(payload=raw)
+        fields = dict(base.__dict__)
+        fields[field] = value
+        with pytest.raises(ValueError, match="control or line-separator"):
+            RetrievalSnapshot(**fields)
+        return
+    with pytest.raises(ValueError, match="control or line-separator"):
+        snapshot(**kwargs)
+
+
+def test_snapshot_cursor_rejects_control_characters():
+    raw = b'{"data":[]}'
+    with pytest.raises(ValueError, match="cursor_out"):
+        snapshot(payload=raw, cursor_out="next\nsecret=leak")
+
+
+def test_parser_rejects_code_with_log_injection_text():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203\\nFAKE secret=x","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="canonical 4- or 5-character|control or line-separator"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
+@pytest.mark.parametrize("factor_token", [b"1e999999999", b"1e-999999999"])
+def test_parser_rejects_unbounded_adjustment_factor_exponents(factor_token):
+    raw = (
+        b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":'
+        + factor_token
+        + b"}]}"
+    )
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(ValueError, match="bounded precision or exponent"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+
+
+def test_parser_rejects_availability_evidence_reference_with_newline():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(ValueError, match="control or line-separator"):
+        derive_event_observation(
+            snap,
+            raw,
+            record_ordinal=0,
+            availability_state="known",
+            source_available_at_utc="2024-01-01T00:00:00Z",
+            availability_evidence_ref="evidence\nsecret=leak",
+        )
+
+
+
+def test_parser_accepts_canonical_alphanumeric_jquants_code():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"285A","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    assert observation.code == "285A"
+
+
+
+@pytest.mark.parametrize(
+    "snapshot_id",
+    ["snapshot-secret=abc", "snapshot-api_key:abc"],
+)
+def test_snapshot_identifiers_reject_credential_like_material(snapshot_id):
+    with pytest.raises(ValueError, match="credential-like"):
+        snapshot(snapshot_id=snapshot_id)
+
+
+def test_parser_rejects_credential_like_availability_evidence_reference():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="credential-like"):
+        derive_event_observation(
+            snap,
+            raw,
+            record_ordinal=0,
+            availability_state="known",
+            source_available_at_utc="2024-01-01T00:00:00Z",
+            availability_evidence_ref="https://example.invalid/proof?token=secret",
+        )

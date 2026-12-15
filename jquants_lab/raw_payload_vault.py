@@ -135,8 +135,8 @@ def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) ->
             parse_constant=reject_nonstandard_constant,
             object_pairs_hook=unique_object,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RawPayloadVaultError("raw payload is not valid UTF-8 JSON") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise RawPayloadVaultError("raw payload is not valid UTF-8 JSON or exceeds parser nesting limits") from exc
     if not isinstance(root, dict):
         raise RawPayloadVaultError("raw payload root must be a JSON object")
     records = root.get("data")
@@ -189,17 +189,22 @@ def derive_event_observation(
         raise RawPayloadVaultError("payload record lacks string Code/Date/ExRT values")
     if not isinstance(factor, _JsonNumberToken) or not factor:
         raise RawPayloadVaultError("payload AdjFactor must be a JSON numeric token")
-    return create_event_observation(
-        snapshot=snapshot,
-        record_ordinal=record_ordinal,
-        code=code,
-        effective_date=effective_date,
-        ex_rights_type=ex_rights_type,
-        adjustment_factor_token=str(factor),
-        availability_state=availability_state,
-        source_available_at_utc=source_available_at_utc,
-        availability_evidence_ref=availability_evidence_ref,
-    )
+    try:
+        return create_event_observation(
+            snapshot=snapshot,
+            record_ordinal=record_ordinal,
+            code=code,
+            effective_date=effective_date,
+            ex_rights_type=ex_rights_type,
+            adjustment_factor_token=str(factor),
+            availability_state=availability_state,
+            source_available_at_utc=source_available_at_utc,
+            availability_evidence_ref=availability_evidence_ref,
+        )
+    except RawPayloadVaultError:
+        raise
+    except ValueError as exc:
+        raise RawPayloadVaultError(f"payload record violates observation schema: {exc}") from exc
 
 
 def verify_event_observation_payload_binding(
