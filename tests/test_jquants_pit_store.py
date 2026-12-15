@@ -310,9 +310,12 @@ def test_request_parameter_keys_reject_additional_credential_names(key):
     "/bars/%3Ftoken%3Dsecret",
     "/bars/%23fragment",
     "/bars/%3fquery",
+    "/bars/%253Ftoken%253Dsecret",
+    "/bars/%2523fragment",
+    "/bars/%2Fencoded-segment",
 ])
 def test_snapshot_rejects_encoded_query_and_fragment_delimiters(endpoint):
-    with pytest.raises(ValueError, match="encoded delimiters"):
+    with pytest.raises(ValueError, match="percent-encoding"):
         create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint=endpoint, request_params={},
