@@ -49,17 +49,24 @@ _SECRET_VALUE_NORMALIZED_PATTERNS = (
 
 
 def _normalize_credential_text(value: str) -> str:
-    """Decode bounded URL-encoding layers and canonicalize separators."""
+    """Decode bounded URL-encoding layers, split identifier boundaries, and normalize."""
     decoded = value
     for _ in range(5):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
+    # Preserve word boundaries before casefold erases the uppercase signal.
+    decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)
+    decoded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", decoded)
+    decoded = re.sub(r"(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])", "_", decoded)
     return re.sub(r"[^a-z0-9]+", "_", decoded.casefold()).strip("_")
 
 
 def _contains_credential_marker(value: str) -> bool:
+    # token_count is a benign numeric filter only; credential-like values remain blocked.
+    if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\\.[0-9]+)?", value):
+        return False
     if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         return True
     normalized = f"_{_normalize_credential_text(value)}_"
