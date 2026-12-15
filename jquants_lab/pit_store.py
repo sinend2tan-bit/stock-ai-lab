@@ -19,7 +19,7 @@ _SECRET_KEYS = {"api_key", "apikey", "authorization", "auth", "token",
                 "access_token", "refresh_token", "secret", "password", "credential"}
 _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)\b(?:api[_-]?key|apikey|authorization|access[_-]?token|refresh[_-]?token|token|password|secret|credential)\s*[:=]\s*\S+"),
-    re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"),
 )
 
 
