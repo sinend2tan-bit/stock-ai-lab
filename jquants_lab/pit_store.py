@@ -29,7 +29,7 @@ _SECRET_VALUE_PATTERNS = (
         r"access[_-]?(?:token|key)|refresh[_-]?token|token|password|passwd|"
         r"secret|credential(?:[_-]?[a-z0-9]+)?|private[_-]?key|"
         r"session[_-]?(?:id|key|token)|cookie|set-cookie|signature)"
-        r"\s*[:=]\s*\S+"
+        r"(?:[_-][a-z0-9]+)*\s*[:=]\s*\S+"
     ),
     re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"),
 )
