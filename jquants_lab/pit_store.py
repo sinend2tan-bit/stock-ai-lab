@@ -50,6 +50,11 @@ _SECRET_VALUE_NORMALIZED_PATTERNS = (
 )
 
 
+# Common ASCII digit substitutions used in credential-like identifiers.
+# Applied only to the classifier's normalized copy, never to source values.
+_LEET_FOLD = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b"})
+
+
 # Cyrillic/Greek lookalikes that render like ASCII letters in marker names.
 _CONFUSABLE_FOLD = str.maketrans({
     "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
@@ -105,6 +110,9 @@ def _normalize_credential_text(value: str) -> str:
         # Fail closed: encoding layers beyond the bound may hide a marker.
         if _decode_one_layer(decoded) != decoded:
             decoded = f"{decoded}_credential"
+    # Classify a separate normalized copy with a bounded set of common
+    # leetspeak substitutions. Retained source keys/values are never rewritten.
+    decoded = decoded.translate(_LEET_FOLD)
     # Preserve word boundaries before casefold erases the uppercase signal.
     decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)
     decoded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", decoded)
