@@ -1139,6 +1139,7 @@ def test_snapshot_fingerprint_includes_exact_endpoint_and_canonical_parameters()
 # M-R5: punctuation must not split mixed-script checks into independent runs.
 _M_R5_SEPARATOR_CROSSING = [
     "‡-oken", "‡_oken", "‡.oken", "©-redential", "‡-uth",
+    "t‡ken", "se‡ret",
 ]
 
 
@@ -1178,6 +1179,24 @@ def test_m_r5_rejects_separator_crossing_confusables_in_event_evidence(candidate
 def test_m_r5_keeps_approved_unicode_mixed_with_ascii_across_separators(value):
     item = _contract_snapshot(snapshot_id=value)
     assert item.snapshot_id == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["example.com/©2024", "https://example.com/引用", "café/path", "synthetic://availability-proof/1"],
+)
+def test_m_r5_allows_nonmarker_unicode_in_cursor_and_evidence_refs(value):
+    item = _contract_snapshot()
+    updated = replace(item, cursor_out=value)
+    assert updated.cursor_out == value
+    observation = create_event_observation(
+        snapshot=item, record_ordinal=0, code="7203",
+        effective_date="2024-01-02", ex_rights_type="1",
+        adjustment_factor_token="1.0", availability_state="known",
+        source_available_at_utc="2024-01-02T00:00:00Z",
+        availability_evidence_ref=value,
+    )
+    assert observation.availability_evidence_ref == value
 
 
 # M-R4a: align client, PIT snapshot, and EventObservation to JPX code positions.
