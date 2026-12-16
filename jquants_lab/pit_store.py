@@ -94,10 +94,6 @@ _CONFUSABLE_FOLD = str.maketrans({
     "\u2020": "t", "\u0167": "t", "\u01a8": "s", "\u00a7": "s",
     "\u00a2": "c", "\u00b5": "u", "\u03bc": "u",
     "\u043f": "p", "\u0438": "i", "\u041f": "P", "\u0418": "I",
-    # M-R3 exact-head free-text confusables: t/s/c/a marker lookalikes.
-    "\u2021": "t", "\u01ac": "t", "\u0166": "t", "\ua786": "t",
-    "\u01a7": "s", "\u0282": "s", "\u0283": "s",
-    "\u00a9": "c", "\u0251": "a", "\U0001f170": "a",
 })
 
 
@@ -177,6 +173,70 @@ def _decode_credential_layers(value: str) -> str:
         if _decode_one_layer(decoded) != decoded:
             decoded = f"{decoded}_credential"
     return decoded
+
+
+def _decode_credential_layers_preserving_unicode(value: str) -> str:
+    """Decode bounded transport escapes without folding Unicode lookalikes."""
+    decoded = value
+    for _ in range(5):
+        if _MALFORMED_ESCAPE_RE.search(decoded):
+            decoded = f"{decoded}_credential"
+        unescaped = _ESCAPE_RE.sub(_escape_char, decoded)
+        next_value = unquote(html.unescape(unescaped))
+        if next_value == decoded:
+            break
+        decoded = next_value
+    else:
+        if _ESCAPE_RE.search(decoded) or "%" in decoded or "&" in decoded:
+            decoded = f"{decoded}_credential"
+    return decoded
+
+
+def _is_allowed_mixed_unicode(char: str) -> bool:
+    """Allow Japanese/CJK, combining marks, and canonically decomposable Latin."""
+    codepoint = ord(char)
+    if (
+        0x3000 <= codepoint <= 0x30FF
+        or 0x3400 <= codepoint <= 0x4DBF
+        or 0x4E00 <= codepoint <= 0x9FFF
+    ):
+        return True
+    if unicodedata.category(char) in {"Mn", "Me"}:
+        return True
+    decomposed = unicodedata.normalize("NFKD", char)
+    return (
+        decomposed != char
+        and all(
+            (part.isascii() and part.isalpha())
+            or unicodedata.category(part) in {"Mn", "Me"}
+            for part in decomposed
+        )
+    )
+
+
+def _has_mixed_credential_script(value: str) -> bool:
+    """Reject unapproved non-ASCII lookalikes mixed into ASCII identifier runs."""
+    decoded = _decode_credential_layers_preserving_unicode(value)
+    runs = []
+    current = []
+    for char in decoded:
+        if char.isascii() and not char.isalnum():
+            if current:
+                runs.append("".join(current))
+                current = []
+        else:
+            current.append(char)
+    if current:
+        runs.append("".join(current))
+    for run in runs:
+        if not any(char.isascii() and char.isalpha() for char in run):
+            continue
+        if any(
+            not char.isascii() and not _is_allowed_mixed_unicode(char)
+            for char in run
+        ):
+            return True
+    return False
 
 
 def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:
@@ -308,6 +368,8 @@ def _has_ambiguous_compact_marker(value: str) -> bool:
 
 
 def _contains_credential_marker(value: str) -> bool:
+    if _has_mixed_credential_script(value):
+        return True
     # token_count is a benign numeric filter only; credential-like values remain blocked.
     if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
         return False
@@ -336,6 +398,8 @@ def _contains_credential_marker(value: str) -> bool:
 
 
 def _is_secret_parameter_name(name: str) -> bool:
+    if _has_mixed_credential_script(name):
+        return True
     if _normalize_credential_text(name) in {
         "secretary", "token_count", "authentic_value",
     }:

@@ -1072,18 +1072,22 @@ def test_snapshot_factory_still_rejects_secret_parameters_before_contract_accept
 
 
 _M_R3_FREE_TEXT_CONFUSABLES = [
-    "‡oken",
-    "Ƭoken",
-    "Ŧoken",
-    "Ꞇoken",
-    "Ƨecret",
-    "ʂecret",
-    "ʃecret",
-    "©redential",
-    "ɑuth",
-    "🅰uth",
+    "‡oken", "Ƭoken", "Ŧoken", "Ꞇoken", "Ƨecret",
+    "ʂecret", "ʃecret", "©redential", "ɑuth", "🅰uth",
 
 ]
+
+
+@pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
+def test_m_r3_confusables_rejected_from_request_parameter_keys(candidate):
+    with pytest.raises(ValueError, match="credential-like|credentials or secrets"):
+        _params_json({candidate: "safe-value"})
+
+
+@pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
+def test_m_r3_confusables_rejected_from_request_parameter_values(candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _params_json({"date": candidate})
 
 
 @pytest.mark.parametrize("field", [
