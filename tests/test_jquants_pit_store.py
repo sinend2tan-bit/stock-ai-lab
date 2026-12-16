@@ -1183,7 +1183,12 @@ def test_m_r5_keeps_approved_unicode_mixed_with_ascii_across_separators(value):
 
 @pytest.mark.parametrize(
     "value",
-    ["example.com/©2024", "https://example.com/引用", "café/path", "synthetic://availability-proof/1"],
+    [
+        "example.com/©2024", "https://example.com/引用", "café/path",
+        "synthetic://availability-proof/1", "author_name/©2024",
+        "authority/©2024", "authentic/©2024", "secretary/©2024",
+        "tokenized/©2024", "basicInfo/©2024",
+    ],
 )
 def test_m_r5_allows_nonmarker_unicode_in_cursor_and_evidence_refs(value):
     item = _contract_snapshot()
