@@ -51,15 +51,15 @@ _SECURITY_CODE_RE = re.compile(
 
 
 def validate_security_code(value: Any) -> None:
-    """Validate JPX's four-character specific-name code plus optional reserve digit.
+    """Validate the syntax of a JPX four-character specific-name code and optional reserve code.
 
-    Letters are permitted only in positions 2 and 4 of the four-character
-    specific-name code, using the 19 uppercase letters JPX allows there.
-    The optional fifth reserve-code position remains numeric under the
-    currently documented code assignment convention.
+    The first and third specific-name positions are numeric. Positions 2
+    and 4, plus the optional fifth reserved-code position, use digits or
+    the 19 permitted uppercase Roman letters (excluding B, E, I, O, Q, V,
+    and Z). This validates syntax, not whether a code has been assigned.
     """
     if type(value) is not str or _SECURITY_CODE_RE.fullmatch(value) is None:
-        raise ValueError("code must match the canonical JPX 4-character code with optional numeric reserve digit")
+        raise ValueError("code must match the JPX syntax: four-character specific-name code plus optional permitted reserve code")
 
 
 def validate_endpoint_request(
