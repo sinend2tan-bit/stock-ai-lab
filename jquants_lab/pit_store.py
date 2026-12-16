@@ -203,7 +203,7 @@ def _is_allowed_mixed_unicode(char: str) -> bool:
         return True
     if unicodedata.category(char) in {"Mn", "Me"}:
         return True
-    decomposed = unicodedata.normalize("NFKD", char)
+    decomposed = unicodedata.normalize("NFD", char)
     return (
         decomposed != char
         and all(
