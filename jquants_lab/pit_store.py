@@ -94,6 +94,10 @@ _CONFUSABLE_FOLD = str.maketrans({
     "\u2020": "t", "\u0167": "t", "\u01a8": "s", "\u00a7": "s",
     "\u00a2": "c", "\u00b5": "u", "\u03bc": "u",
     "\u043f": "p", "\u0438": "i", "\u041f": "P", "\u0418": "I",
+    # M-R3 exact-head free-text confusables: t/s/c/a marker lookalikes.
+    "\u2021": "t", "\u01ac": "t", "\u0166": "t", "\ua786": "t",
+    "\u01a7": "s", "\u0282": "s", "\u0283": "s",
+    "\u00a9": "c", "\u0251": "a", "\U0001f170": "a",
 })
 
 

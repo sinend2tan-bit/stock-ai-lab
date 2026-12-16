@@ -970,14 +970,15 @@ def test_m_r2_valid_octal_escape_decoding_to_non_marker_accepted():
 
 def _contract_snapshot(source="J-Quants", api_version="v2",
                        endpoint="/v2/equities/bars/daily", params=None,
-                       cursor_in=None, cursor_out=None):
+                       cursor_in=None, cursor_out=None, snapshot_id="contract-0",
+                       request_id="contract-request", parser_version="contract-test-1"):
     return create_retrieval_snapshot(
-        snapshot_id="contract-0", request_id="contract-request",
+        snapshot_id=snapshot_id, request_id=request_id,
         source=source, api_version=api_version, endpoint=endpoint,
         request_params=({"date": "2024-01-02"} if params is None else params),
         page_index=0, cursor_in=cursor_in, cursor_out=cursor_out,
         retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
-        raw_payload=b'{"data":[]}', parser_version="contract-test-1",
+        raw_payload=b'{"data":[]}', parser_version=parser_version,
     )
 
 
@@ -1067,6 +1068,41 @@ def test_endpoint_contract_registry_is_immutable():
 def test_snapshot_factory_still_rejects_secret_parameters_before_contract_acceptance():
     with pytest.raises(ValueError, match="credentials or secrets|credential-like"):
         _contract_snapshot(params={"date": "2024-01-02", "api_key": "secret"})
+
+
+_M_R3_FREE_TEXT_CONFUSABLES = [
+    "\\u2021oken", "\\u01acoken", "\\u0166oken", "\\ua786oken",
+    "\\u01a7ecret", "\\u0282ecret", "\\u0283ecret",
+    "\\u00a9redential", "\\u0251uth", "\\U0001f170uth",
+]
+
+
+@pytest.mark.parametrize("field", [
+    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+])
+@pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
+def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_factory(field, candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _contract_snapshot(**{field: candidate})
+
+
+@pytest.mark.parametrize("field", [
+    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+])
+@pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
+def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_direct_constructor(field, candidate):
+    item = _contract_snapshot()
+    with pytest.raises(ValueError, match="credential-like"):
+        replace(item, **{field: candidate})
+
+
+@pytest.mark.parametrize("field", [
+    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+])
+@pytest.mark.parametrize("value", ["日本語", "café", "ｶﾀｶﾅ"])
+def test_snapshot_free_text_fields_keep_benign_unicode_values(field, value):
+    item = _contract_snapshot(**{field: value})
+    assert getattr(item, field) == value
 
 
 def test_snapshot_fingerprint_includes_exact_endpoint_and_canonical_parameters():
