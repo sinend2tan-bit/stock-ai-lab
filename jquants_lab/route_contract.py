@@ -117,7 +117,7 @@ def validate_endpoint_request(
         if not params:
             raise ValueError("financial summary requires code or date")
         if "code" in params:
-            _validate_code(params["code"])
+            validate_security_code(params["code"])
         if "date" in params:
             _validate_date(params["date"], "date")
     else:  # pragma: no cover - immutable registry invariant
