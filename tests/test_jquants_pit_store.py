@@ -1065,7 +1065,7 @@ def test_endpoint_contract_registry_is_immutable():
 
 
 def test_snapshot_factory_still_rejects_secret_parameters_before_contract_acceptance():
-    with pytest.raises(ValueError, match="credential-like"):
+    with pytest.raises(ValueError, match="credentials or secrets|credential-like"):
         _contract_snapshot(params={"date": "2024-01-02", "api_key": "secret"})
 
 
