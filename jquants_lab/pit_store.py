@@ -234,6 +234,35 @@ def _has_mixed_credential_script(value: str) -> bool:
     )
 
 
+def _has_mixed_credential_run(value: str) -> bool:
+    """Reject mixed scripts inside a contiguous alphanumeric run.
+
+    Cursor and evidence references may legitimately contain punctuation and
+    URL separators. Keep the narrower run-level compatibility check there;
+    separator-crossing credential markers are handled by the skeleton check.
+    """
+    decoded = _decode_credential_layers_preserving_unicode(value)
+    run = ""
+    runs = []
+    for char in decoded:
+        if char.isalnum():
+            run += char
+        elif run:
+            runs.append(run)
+            run = ""
+    if run:
+        runs.append(run)
+    for item in runs:
+        if not any(char.isascii() and char.isalpha() for char in item):
+            continue
+        if any(
+            not char.isascii() and not _is_allowed_mixed_unicode(char)
+            for char in item
+        ):
+            return True
+    return False
+
+
 def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:
     """Decode bounded encoding layers, split identifier boundaries, and normalize.
 
@@ -362,8 +391,43 @@ def _has_ambiguous_compact_marker(value: str) -> bool:
     return _AMBIGUOUS_MARKER_RE.search(stripped) is not None
 
 
-def _contains_credential_marker(value: str) -> bool:
-    if _has_mixed_credential_script(value):
+def _has_marker_skeleton_confusable(value: str) -> bool:
+    """Detect credential roots when an unapproved Unicode char replaces a letter.
+
+    Punctuation is ignored for this check, while each unapproved non-ASCII
+    character becomes one wildcard. This catches separator-crossing forms
+    such as "‡-oken" and "©-redential" without rejecting unrelated URL text
+    such as "example.com/©2024".
+    """
+    decoded = _decode_credential_layers_preserving_unicode(value)
+    skeleton = []
+    for char in decoded:
+        if char.isascii() and (char.isalnum() or char in "+|()@$!"):
+            skeleton.append(char.casefold())
+        elif not char.isascii() and not _is_allowed_mixed_unicode(char):
+            skeleton.append("?")
+    compact = "".join(skeleton)
+    if "?" not in compact:
+        return False
+
+    def letter_class(letter: str) -> str:
+        chars = _AMBIGUOUS_LETTER_CLASSES[letter]
+        if chars.startswith("["):
+            return chars[:-1] + "?]"
+        return f"[{chars}?]"
+
+    for marker in _AMBIGUOUS_MARKERS:
+        pattern = "".join(letter_class(char) for char in marker)
+        if re.search(pattern, compact):
+            return True
+    return False
+
+
+def _contains_credential_marker(value: str, *, field: str | None = None) -> bool:
+    if field in {"cursor_in", "cursor_out", "availability_evidence_ref"}:
+        if _has_mixed_credential_run(value) or _has_marker_skeleton_confusable(value):
+            return True
+    elif _has_mixed_credential_script(value):
         return True
     # token_count is a benign numeric filter only; credential-like values remain blocked.
     if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
@@ -430,7 +494,7 @@ def _text(value: Any, field: str) -> str:
     has_marker = (
         any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS)
         if field == "request_params key"
-        else _contains_credential_marker(value)
+        else _contains_credential_marker(value, field=field)
     )
     if has_marker:
         raise ValueError(f"{field} must not contain credential-like material")
