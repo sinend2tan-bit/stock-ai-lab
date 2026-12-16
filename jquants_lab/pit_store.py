@@ -54,7 +54,9 @@ _SECRET_VALUE_NORMALIZED_PATTERNS = (
 # Common ASCII leetspeak substitutions used in credential-like identifiers.
 # Applied only to the classifier's normalized copy, never to source values.
 # "1" is ambiguous (i/l), so classifiers also check the _LEET_FOLD_ONE_AS_L
-# variant; e.g. pr1vate (1=i) and credentia1 (1=l) are both detected.
+# variant; e.g. pr1vate_key (1=i) and credentia1 (1=l) are both detected.
+# Bare "pr1vate"/"private" alone is not a credential label by specification;
+# it is detected only as part of compounds such as private_key/privatekey.
 _LEET_FOLD = str.maketrans({
     "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "g",
     "7": "t", "8": "b", "9": "g", "@": "a", "$": "s", "!": "i",
@@ -80,27 +82,75 @@ _CONFUSABLE_FOLD = str.maketrans({
     "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N",
     "\u039f": "O", "\u03a1": "P", "\u03a4": "T", "\u03a7": "X",
     "\u0396": "Z",
+    # Explicitly managed M-R1 confusables (no open-ended substitution):
+    # epsilon/schwa/euro as e, sigma/small-capital-s/subscript-p as s.
+    "\u03b5": "e", "\u03c3": "s", "\ua731": "s", "\u0259": "e",
+    "\u209a": "s", "\u20ac": "e",
 })
 
 
 def _fold_unicode(value: str) -> str:
     """NFKC-fold fullwidth forms, map lookalikes, drop combining marks."""
-    folded = unicodedata.normalize("NFKC", value).translate(_CONFUSABLE_FOLD)
+    # Translate first: NFKC would fold e.g. subscript p to plain "p"
+    # before its explicit confusable mapping to "s" could apply.
+    folded = unicodedata.normalize(
+        "NFKC", value.translate(_CONFUSABLE_FOLD)
+    ).translate(_CONFUSABLE_FOLD)
     decomposed = unicodedata.normalize("NFKD", folded)
     return "".join(
         char for char in decomposed if not unicodedata.combining(char)
     )
 
 
-_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))")
+_ESCAPE_RE = re.compile(
+    r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}"
+    r"|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{2}))"
+)
+# Escape-like sequences that cannot be interpreted unambiguously.  These
+# fail closed (see _decode_one_layer) rather than passing a possible marker.
+_MALFORMED_ESCAPE_RE = re.compile(
+    r"\\(?:U(?![0-9a-fA-F]{8}(?![0-9a-fA-F]))"
+    r"|u\{(?![0-9a-fA-F]{1,6}\})"
+    r"|u(?![0-9a-fA-F]{4}|\{)"
+    r"|x(?![0-9a-fA-F]{2}))"
+)
+
+
+def _escape_char(match: re.Match[str]) -> str:
+    if match.group(5) is not None:  # three-digit octal, e.g. \\163 == "s"
+        return chr(int(match.group(5), 8))
+    codepoint = int(next(g for g in match.groups()[:4] if g is not None), 16)
+    if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+        return "_credential_"  # out-of-range/surrogate escape: fail closed
+    return chr(codepoint)
 
 
 def _decode_one_layer(value: str) -> str:
-    """Decode one percent/HTML-entity/\\uXXXX/\\xXX layer, then fold Unicode."""
-    unescaped = _ESCAPE_RE.sub(
-        lambda m: chr(int(m.group(1) or m.group(2), 16)), value
-    )
+    """Decode one bounded encoding layer, then fold Unicode.
+
+    Handles percent-encoding, HTML entities, and literal escapes
+    (\\uXXXX, \\UXXXXXXXX, \\u{...}, \\xXX, \\NNN octal).
+    Malformed escape-like sequences fail closed by appending a marker
+    sentinel to the classifier copy; source values are never rewritten.
+    """
+    if _MALFORMED_ESCAPE_RE.search(value):
+        value = f"{value}_credential"
+    unescaped = _ESCAPE_RE.sub(_escape_char, value)
     return _fold_unicode(unquote(html.unescape(unescaped)))
+
+
+def _decode_credential_layers(value: str) -> str:
+    """Decode at most five encoding layers; beyond that, fail closed."""
+    decoded = _fold_unicode(value)
+    for _ in range(5):
+        next_value = _decode_one_layer(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    else:
+        if _decode_one_layer(decoded) != decoded:
+            decoded = f"{decoded}_credential"
+    return decoded
 
 
 def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:
@@ -110,16 +160,7 @@ def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:
     \\uXXXX / \\xXX escapes are decoded in the same bounded loop, so a
     marker hidden behind any of those layers is judged in decoded form.
     """
-    decoded = _fold_unicode(value)
-    for _ in range(5):
-        next_value = _decode_one_layer(decoded)
-        if next_value == decoded:
-            break
-        decoded = next_value
-    else:
-        # Fail closed: encoding layers beyond the bound may hide a marker.
-        if _decode_one_layer(decoded) != decoded:
-            decoded = f"{decoded}_credential"
+    decoded = _decode_credential_layers(value)
     # Classify a separate normalized copy with a bounded set of common
     # leetspeak substitutions. Retained source keys/values are never rewritten.
     decoded = decoded.translate(_LEET_FOLD_ONE_AS_L if one_as_l else _LEET_FOLD)
@@ -167,7 +208,12 @@ def _has_compact_credential_marker(compact: str) -> bool:
     authorName stay valid while secretarysecret / xauthvalue do not.
     """
     stripped = compact
-    for benign in ("secretary", "authority", "authentic", "author"):
+    for benign in (
+        "secretary", "authority", "authentic", "author",
+        # Ordinary metadata compounds that merely contain a marker word.
+        "basicinfo", "sessioncount", "cookiecount", "signaturecount",
+        "tokenized",
+    ):
         stripped = stripped.replace(benign, "")
     if any(part in stripped for part in _SECRET_KEY_PARTS):
         return True
@@ -176,13 +222,82 @@ def _has_compact_credential_marker(compact: str) -> bool:
     return _has_auth_marker(compact)
 
 
+# Ambiguous leetspeak characters can stand for more than one letter
+# (2 -> s/e/o, + -> t/a, | -> l/t/i, 1 -> i/l).  Instead of enumerating
+# substitution variants (which grows exponentially and mishandles mixed
+# use in one string), markers are matched with explicit per-letter
+# character classes on a compact classifier copy.  The classes are a
+# bounded, reviewed set; no open-ended substitution is performed.
+_AMBIGUOUS_LETTER_CLASSES = {
+    "a": "[a4@+]", "b": "[b8]", "c": "[c(]", "d": "d",
+    "e": "[e32]", "g": "[g69]", "h": "h", "i": "[i1!|]",
+    "k": "k", "l": "[l1|]", "n": "n", "o": "[o02]",
+    "p": "p", "r": "r", "s": "[s5$2]", "t": "[t7+|]",
+    "u": "u", "v": "v", "w": "w", "y": "y", "z": "[z2]",
+    "f": "f", "j": "j", "m": "m", "q": "q", "x": "x",
+}
+_AMBIGUOUS_MARKERS = (
+    "apikey", "authorization", "authorisation", "authentication",
+    "authenticator", "authorize", "authorise", "accesstoken",
+    "refreshtoken", "accesskey", "privatekey", "authcode", "authkey",
+    "passphrase", "passcode", "password", "passwd", "credential",
+    "signature", "session", "cookie", "bearer", "secret", "token",
+    "basic", "pwd", "auth",
+)
+_AMBIGUOUS_MARKER_RE = re.compile("|".join(
+    "".join(_AMBIGUOUS_LETTER_CLASSES[char] for char in marker)
+    for marker in _AMBIGUOUS_MARKERS
+))
+_AMBIGUOUS_AUTH_FAMILY_RE = re.compile("|".join(
+    "".join(_AMBIGUOUS_LETTER_CLASSES[char] for char in marker)
+    for marker in (
+        "authorization", "authorisation", "authentication",
+        "authenticator", "authorize", "authorise",
+    )
+))
+_BENIGN_COMPACT_WORDS = (
+    "secretary", "authority", "authentic", "author",
+    "basicinfo", "sessioncount", "cookiecount", "signaturecount",
+    "tokenized",
+)
+
+
+def _has_ambiguous_compact_marker(value: str) -> bool:
+    """Detect markers hidden by ambiguous leetspeak, key and value alike.
+
+    The same classifier copy is used for parameter names and values, so
+    the two paths cannot disagree.  Only the copy is normalized; stored
+    values, fingerprints, and provenance evidence keep their exact text.
+    """
+    decoded = _decode_credential_layers(value).casefold()
+    compact = re.sub(r"[^a-z0-9+|()@$!]", "", decoded)
+    # Credential words containing a benign substring are judged before
+    # benign stripping (authorization must not become "ization").
+    if _AMBIGUOUS_AUTH_FAMILY_RE.search(compact):
+        return True
+    stripped = compact
+    for benign in _BENIGN_COMPACT_WORDS:
+        stripped = stripped.replace(benign, "")
+    return _AMBIGUOUS_MARKER_RE.search(stripped) is not None
+
+
 def _contains_credential_marker(value: str) -> bool:
     # token_count is a benign numeric filter only; credential-like values remain blocked.
     if re.fullmatch(r"(?i)token[_-]?count[:=][0-9]+(?:\.[0-9]+)?", value):
         return False
     if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         return True
+    if _has_ambiguous_compact_marker(value):
+        return True
     for normalized_text in _normalized_credential_variants(value):
+        # Ordinary metadata compounds are not credential labels; strip
+        # them before pattern checks so e.g. sessionCount=42 stays valid
+        # while sessionCountToken=... still exposes the token marker.
+        for benign in (
+            "basic_info", "session_count", "cookie_count",
+            "signature_count", "tokenized",
+        ):
+            normalized_text = normalized_text.replace(benign, "benign")
         normalized = f"_{normalized_text}_"
         if any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS):
             return True
@@ -195,6 +310,12 @@ def _contains_credential_marker(value: str) -> bool:
 
 
 def _is_secret_parameter_name(name: str) -> bool:
+    if _normalize_credential_text(name) in {
+        "secretary", "token_count", "authentic_value",
+    }:
+        return False
+    if _has_ambiguous_compact_marker(name):
+        return True
     for normalized in _normalized_credential_variants(name):
         # These are ordinary metadata names, not credential labels.
         if normalized in {"secretary", "token_count", "authentic_value"}:

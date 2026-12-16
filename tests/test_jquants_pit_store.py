@@ -837,3 +837,99 @@ def test_request_parameter_values_accept_benign_after_symbol_leet_fold(value):
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"filter": value}
+
+
+_M_R1_CANDIDATES = [
+    "+oken", "p+ssword", "credentia|", "|oken", "s\u20accret",
+    "(redential", "2ecret", "s2cret", "t2ken",
+    "\\U00000073ecret", "\\u{73}ecret", "\\163ecret",
+    "s\u03b5cret", "\u03c3ecret", "\ua731ecret", "s\u0259cret",
+    "\u209aecret",
+    # Previously missing M-L1 regression cases.
+    "pa" + chr(36) * 2 + "word", "credent!al", "pr!vate_key",
+    # Malformed / out-of-range escapes fail closed.
+    "\\u{110000}ecret", "\\uzzzz", "\\xzz",
+]
+
+
+def _mr1_snapshot(params):
+    return create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params=params,
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+
+
+@pytest.mark.parametrize("candidate", _M_R1_CANDIDATES)
+def test_m_r1_candidates_rejected_as_parameter_names(candidate):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        _mr1_snapshot({candidate: "ordinary"})
+
+
+@pytest.mark.parametrize("candidate", _M_R1_CANDIDATES)
+def test_m_r1_candidates_rejected_as_filter_values(candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _mr1_snapshot({"filter": f"{candidate}=ABC123"})
+
+
+@pytest.mark.parametrize("candidate", _M_R1_CANDIDATES)
+def test_m_r1_candidates_rejected_as_bare_values(candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _mr1_snapshot({"filter": candidate})
+
+
+@pytest.mark.parametrize("key", [
+    "author_name", "signal1", "pageSize50", "stock7203",
+    "basicInfo", "sessionCount", "cookieCount", "signatureCount",
+    "tokenized",
+    # Specification: bare pr1vate/private is not a credential label;
+    # only compounds such as pr1vate_key / privatekey are rejected.
+    "pr1vate",
+])
+def test_m_r1_benign_parameter_names_accepted_and_preserved(key):
+    item = _mr1_snapshot({key: "ordinary"})
+    assert json.loads(item.request_params_json) == {key: "ordinary"}
+
+
+@pytest.mark.parametrize("value", [
+    "token_count=42", "authorName=Alice9", "stock_code=7203",
+    "price=$100", "author_name=Alice", "signal1=ordinary",
+    "pageSize50=ordinary", "stock7203=ordinary",
+    "basicInfo=ordinary", "sessionCount=42", "cookieCount=42",
+    "signatureCount=42", "tokenized=ordinary", "pr1vate=ordinary",
+])
+def test_m_r1_benign_values_accepted_and_preserved(value):
+    item = _mr1_snapshot({"filter": value})
+    assert json.loads(item.request_params_json) == {"filter": value}
+
+
+def test_oauth2_provider_rejected_by_specification():
+    # Specification decision: oauth2Provider stays rejected (it contains
+    # the auth marker); allowing it would need an explicit exact-match
+    # exception decision, which has not been made.
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        _mr1_snapshot({"oauth2Provider": "ordinary"})
+    with pytest.raises(ValueError, match="credential-like"):
+        _mr1_snapshot({"filter": "oauth2Provider=ordinary"})
+
+
+def test_m_r1_normalization_preserves_originals_and_fingerprint():
+    params = {
+        "authorName": "Alice9", "stock_code": "7203",
+        "filter": "price=$100",
+    }
+    item = _mr1_snapshot(params)
+    # Stored parameters keep their exact original text.
+    assert json.loads(item.request_params_json) == params
+    expected_params_json = json.dumps(
+        params, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    assert item.request_params_json == expected_params_json
+    expected_fingerprint = hashlib.sha256(json.dumps(
+        ["J-Quants", "v2", "/bars", expected_params_json],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    assert item.request_fingerprint == expected_fingerprint
+    assert item.raw_payload_sha256 == hashlib.sha256(b"{}").hexdigest()
