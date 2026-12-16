@@ -734,3 +734,70 @@ def test_vault_detaches_caller_owned_parser_identity_at_construction():
 
     assert vault._parser_identity.parser_name == "test-pit-parser"
     assert vault.read_back(snap) == raw
+
+
+def _evil_string(calls, value):
+    class EvilString(str):
+        def __eq__(self, other):
+            calls.append("eq")
+            return True
+
+        def __hash__(self):
+            calls.append("hash")
+            return 1
+
+    return EvilString(value)
+
+
+def test_derive_revalidates_mutated_snapshot_without_running_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    calls = []
+    object.__setattr__(snap, "source", _evil_string(calls, "J-Quants"))
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+    assert calls == []
+
+
+def test_verify_revalidates_mutated_observation_without_running_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+    calls = []
+    object.__setattr__(observation, "code", _evil_string(calls, "7203"))
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        verify_event_observation_payload_binding(observation, snap, raw)
+    assert calls == []
+
+
+def test_strict_as_of_from_vault_revalidates_ids_without_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    for mutate_snapshot, mutate_observation in ((True, False), (False, True)):
+        calls = []
+        snap_arg = snapshot(payload=raw)
+        obs_arg = derive_event_observation(snap_arg, raw, record_ordinal=0)
+        if mutate_snapshot:
+            object.__setattr__(snap_arg, "snapshot_id", _evil_string(calls, "s0"))
+        if mutate_observation:
+            object.__setattr__(obs_arg, "snapshot_id", _evil_string(calls, "s0"))
+        with pytest.raises(RawPayloadVaultError, match="revalidation"):
+            strict_as_of_observations_from_vault(
+                [obs_arg], [snap_arg], vault,
+                as_of_utc="2024-02-01T00:00:00Z", as_of_date="2024-02-01",
+            )
+        assert calls == []
+
+
+def test_parser_rejects_invalid_utf8_payload():
+    raw = b'{"data":[],"note":"\xff"}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="valid UTF-8 JSON"):
+        derive_event_observation(snap, raw, record_ordinal=0)

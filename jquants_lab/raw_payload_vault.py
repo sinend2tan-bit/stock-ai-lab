@@ -40,6 +40,32 @@ class RawPayloadVaultError(ValueError):
     """Raw payload bytes cannot be safely bound to the requested snapshot."""
 
 
+def _detached_snapshot(snapshot: RetrievalSnapshot) -> RetrievalSnapshot:
+    """Revalidate a detached copy before any field is hashed or compared.
+
+    Frozen dataclasses can be mutated with object.__setattr__, including
+    replacing a field with a str subclass carrying caller-controlled
+    __eq__/__hash__. replace() re-runs __post_init__, which rejects
+    non-exact field types, so callers must detach before touching fields.
+    """
+    if type(snapshot) is not RetrievalSnapshot:
+        raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+    try:
+        return replace(snapshot)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise RawPayloadVaultError("snapshot metadata failed revalidation") from exc
+
+
+def _detached_observation(observation: EventObservation) -> EventObservation:
+    """Observation counterpart of _detached_snapshot (same rationale)."""
+    if type(observation) is not EventObservation:
+        raise RawPayloadVaultError("observation must use the exact EventObservation type")
+    try:
+        return replace(observation)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise RawPayloadVaultError("observation metadata failed revalidation") from exc
+
+
 class InMemoryRawPayloadVault:
     """Process-local, write-once snapshot index over a bounded content-addressed byte store.
 
@@ -97,16 +123,7 @@ class InMemoryRawPayloadVault:
         self._payload_refs: dict[str, RawPayloadRef] = {}
         self._snapshots: dict[str, RetrievalSnapshot] = {}
 
-    @staticmethod
-    def _snapshot_copy(snapshot: RetrievalSnapshot) -> RetrievalSnapshot:
-        if type(snapshot) is not RetrievalSnapshot:
-            raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
-        try:
-            # frozen=True blocks ordinary assignment, not object.__setattr__.
-            # dataclasses.replace re-runs __post_init__ and detaches all fields.
-            return replace(snapshot)
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise RawPayloadVaultError("snapshot metadata failed revalidation") from exc
+    _snapshot_copy = staticmethod(_detached_snapshot)
 
     def put(self, snapshot: RetrievalSnapshot, raw_payload: bytes) -> str:
         """Bind exact response bytes to a detached, revalidated snapshot copy."""
@@ -164,8 +181,7 @@ class InMemoryRawPayloadVault:
 
 
 def _decode_verified_payload(snapshot: RetrievalSnapshot, raw_payload: bytes) -> dict[str, Any]:
-    if type(snapshot) is not RetrievalSnapshot:
-        raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+    snapshot = _detached_snapshot(snapshot)
     if type(raw_payload) is not bytes:
         raise RawPayloadVaultError("raw_payload must be immutable bytes")
     if len(raw_payload) != snapshot.raw_payload_bytes:
@@ -220,8 +236,13 @@ def derive_event_observation(
     J-Quants daily OHLC uses Date, Code, ExRT and AdjFactor. Numeric JSON tokens
     are retained as strings during parsing to avoid binary-float conversion.
     """
-    if type(snapshot) is not RetrievalSnapshot:
-        raise RawPayloadVaultError("snapshot must use the exact RetrievalSnapshot type")
+    snapshot = _detached_snapshot(snapshot)
+    if type(availability_state) is not str:
+        raise RawPayloadVaultError("availability_state must be an exact string")
+    if source_available_at_utc is not None and type(source_available_at_utc) is not str:
+        raise RawPayloadVaultError("source_available_at_utc must be an exact string or None")
+    if availability_evidence_ref is not None and type(availability_evidence_ref) is not str:
+        raise RawPayloadVaultError("availability_evidence_ref must be an exact string or None")
     if (
         snapshot.source != "J-Quants"
         or snapshot.api_version != "v2"
@@ -270,8 +291,8 @@ def verify_event_observation_payload_binding(
     raw_payload: bytes,
 ) -> bool:
     """Reparse exact bytes and reject caller-forged observation fields."""
-    if type(observation) is not EventObservation:
-        raise RawPayloadVaultError("observation must use the exact EventObservation type")
+    observation = _detached_observation(observation)
+    snapshot = _detached_snapshot(snapshot)
     derived = derive_event_observation(
         snapshot,
         raw_payload,
@@ -302,23 +323,25 @@ def strict_as_of_observations_from_vault(
     """
     if type(vault) is not InMemoryRawPayloadVault:
         raise RawPayloadVaultError("vault must be an InMemoryRawPayloadVault")
-    if not isinstance(snapshots, list) or not snapshots:
+    if type(snapshots) is not list or not snapshots:
         raise RawPayloadVaultError("snapshots must be a non-empty list")
+    # Detach/revalidate before any snapshot_id is hashed or compared, so a
+    # field mutated to a str subclass cannot run caller __eq__/__hash__ here.
+    snapshots = [_detached_snapshot(snapshot) for snapshot in snapshots]
     by_id: dict[str, RetrievalSnapshot] = {}
     payloads: dict[str, bytes] = {}
     for snapshot in snapshots:
-        if type(snapshot) is not RetrievalSnapshot or snapshot.snapshot_id in by_id:
+        if snapshot.snapshot_id in by_id:
             raise RawPayloadVaultError("snapshots must have unique valid snapshot ids")
         by_id[snapshot.snapshot_id] = snapshot
         raw_payload = vault.read_back(snapshot)
         _decode_verified_payload(snapshot, raw_payload)
         payloads[snapshot.snapshot_id] = raw_payload
-    if not isinstance(observations, list):
+    if type(observations) is not list:
         raise RawPayloadVaultError("observations must be a list")
+    observations = [_detached_observation(observation) for observation in observations]
     seen_records: set[tuple[str, int]] = set()
     for observation in observations:
-        if type(observation) is not EventObservation:
-            raise RawPayloadVaultError("every observation must be an EventObservation")
         record_key = (observation.snapshot_id, observation.record_ordinal)
         if record_key in seen_records:
             raise RawPayloadVaultError("duplicate observation for the same snapshot record ordinal")
