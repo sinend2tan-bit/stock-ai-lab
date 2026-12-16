@@ -645,14 +645,14 @@ class JQuantsClient:
             next_key = response.body.get("pagination_key")
             if next_key is None or next_key == "":
                 break
-            if isinstance(next_key, bool) or not isinstance(next_key, (str, int)):
+            if type(next_key) is not str:
                 raise PaginationError(
-                    f"pagination_key has unexpected type "
+                    f"pagination_key must be a string, got "
                     f"{type(next_key).__name__}: path={path}"
                 )
             if len(page_records) == 0:
                 anomalies.append("empty page returned with a pagination_key")
-            normalized_key = str(next_key)
+            normalized_key = next_key
             if normalized_key in seen_page_keys:
                 raise PaginationError(
                     f"pagination_key repeated (possible loop): path={path}"
@@ -793,6 +793,8 @@ class JQuantsClient:
         code/dateは通信前に検証し、dateは正規化する
         （不正値はtransportを呼ばずに拒否）。
         """
+        if code is None and date is None:
+            raise ValueError("either code or date must be supplied")
         params: dict[str, Any] = {}
         if code is not None:
             params["code"] = self._validate_code(code)

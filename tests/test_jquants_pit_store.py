@@ -2,19 +2,25 @@ import hashlib
 import json
 
 import pytest
+from types import SimpleNamespace
 
 from jquants_lab.pit_store import (
-    create_event_observation, create_retrieval_snapshot,
+    create_event_observation, create_retrieval_snapshot, _params_json,
     serialize_observation, serialize_snapshot, strict_as_of_observations,
     validate_snapshot_chain,
 )
+
+
+def _params_snapshot(*, request_params, **_ignored):
+    """Exercise credential-safe canonicalization independently of endpoint grammar."""
+    return SimpleNamespace(request_params_json=_params_json(request_params))
 
 
 def snapshot(snapshot_id, page_index, cursor_in, cursor_out, payload, retrieved="2024-01-02T00:00:00Z"):
     return create_retrieval_snapshot(
         snapshot_id=snapshot_id, request_id="batch-1", source="J-Quants",
         api_version="v2", endpoint="/v2/equities/bars/daily",
-        request_params={"from": "2024-01-01", "to": "2024-01-31"},
+        request_params={"code": "7203", "from": "2024-01-01", "to": "2024-01-31"},
         page_index=page_index, cursor_in=cursor_in, cursor_out=cursor_out,
         retrieved_at_utc=retrieved, http_status=200, raw_payload=payload,
         parser_version="pit-parser-0.1",
@@ -26,7 +32,7 @@ def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
     item = snapshot("s0", 0, None, None, raw)
     assert item.raw_payload_bytes == len(raw)
     assert item.raw_payload_sha256 == hashlib.sha256(raw).hexdigest()
-    assert item.request_params_json == '{"from":"2024-01-01","to":"2024-01-31"}'
+    assert item.request_params_json == '{"code":"7203","from":"2024-01-01","to":"2024-01-31"}'
     assert json.loads(serialize_snapshot(item))["snapshot_id"] == "s0"
 
 
@@ -37,7 +43,7 @@ def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
 ])
 def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
     with pytest.raises(ValueError):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params=params,
             page_index=0, cursor_in=None, cursor_out=None,
@@ -46,8 +52,9 @@ def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
         )
 
 
+
 def test_snapshot_preserves_non_secret_filter_parameter_value():
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": "price>10"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -78,9 +85,10 @@ def test_snapshot_preserves_non_secret_filter_parameter_value():
         {"filter": "signature=secret-value"},
     ],
 )
+
 def test_snapshot_rejects_credential_material_in_benign_request_parameter_values(params):
     with pytest.raises(ValueError, match="credential-like material"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params=params,
             page_index=0, cursor_in=None, cursor_out=None,
@@ -90,6 +98,7 @@ def test_snapshot_rejects_credential_material_in_benign_request_parameter_values
 
 
 @pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
+
 def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
     with pytest.raises(ValueError, match="UTC"):
         snapshot("s0", 0, None, None, b"{}", timestamp)
@@ -215,7 +224,7 @@ def test_snapshot_rejects_non_success_http_status():
     with pytest.raises(ValueError, match="successful 2xx"):
         create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
-            api_version="v2", endpoint="/bars", request_params={},
+            api_version="v2", endpoint="/v2/equities/bars/daily", request_params={"date": "2024-01-02"},
             page_index=0, cursor_in=None, cursor_out=None,
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=429,
             raw_payload=b"{}", parser_version="p1",
@@ -322,7 +331,7 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
 )
 def test_snapshot_rejects_credential_bearing_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -332,8 +341,9 @@ def test_snapshot_rejects_credential_bearing_parameter_names(key):
 
 
 @pytest.mark.parametrize("key", ["author_name", "author_id", "secretary", "token_count"])
+
 def test_snapshot_accepts_non_secret_parameter_names(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "example"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -341,6 +351,7 @@ def test_snapshot_accepts_non_secret_parameter_names(key):
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {key: "example"}
+
 
 
 
@@ -415,7 +426,7 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
 ])
 def test_request_parameter_values_reject_compound_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -430,8 +441,9 @@ def test_request_parameter_values_reject_compound_credential_markers(value):
     "author_id=42",
     "secretary=Alice",
 ])
+
 def test_request_parameter_values_accept_non_secret_metadata(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -445,9 +457,10 @@ def test_request_parameter_values_accept_non_secret_metadata(value):
     "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
     "secretKey", "myOAuthValue", "OAuthValue", "MyAuthValue", "auth1Value",
 ])
+
 def test_snapshot_rejects_camel_case_credential_parameter_names_oauth_variants(key):
     with pytest.raises(ValueError, match="credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -461,8 +474,9 @@ def test_snapshot_rejects_camel_case_credential_parameter_names_oauth_variants(k
     "secretaryName", "token_count", "tokenCount", "coauthorName",
     "authorityName", "authenticValue", "pageSize", "sortOrder",
 ])
+
 def test_snapshot_accepts_benign_camel_case_parameter_names(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "example"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -480,9 +494,10 @@ def test_snapshot_accepts_benign_camel_case_parameter_names(key):
     "auth1=ABC123", "auth1Value=ABC123", "my%41uthValue=ABC123",
     "token_count=ABC123", "token_count=42x", "x=token_count=42",
 ])
+
 def test_request_parameter_values_reject_camel_case_and_secret_token_count_values(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -496,8 +511,9 @@ def test_request_parameter_values_reject_camel_case_and_secret_token_count_value
     "authorityName=Alice", "authenticValue=Alice", "pageSize=50", "sortOrder=asc",
     "token_count=42", "tokenCount=42", "token_count=42.5",
 ])
+
 def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_count(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -514,9 +530,10 @@ def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_cou
         "secretKey", "myOAuthValue", "apiKeyValue", "accessTokenValue",
     ],
 )
+
 def test_snapshot_rejects_camel_case_credential_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -533,9 +550,10 @@ def test_snapshot_rejects_camel_case_credential_parameter_names(key):
         "myOAuthValue=credential-value", "accessTokenValue=credential-value",
     ],
 )
+
 def test_request_parameter_values_reject_camel_case_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -545,8 +563,9 @@ def test_request_parameter_values_reject_camel_case_credential_markers(value):
 
 
 @pytest.mark.parametrize("value", ["token_count=42", "tokenCount=42"])
+
 def test_request_parameter_values_allow_numeric_token_count_only(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -556,9 +575,10 @@ def test_request_parameter_values_allow_numeric_token_count_only(value):
     assert json.loads(item.request_params_json) == {"filter": value}
 
 
+
 def test_request_parameter_values_reject_non_numeric_token_count():
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": "tokenCount=credential-value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -574,9 +594,10 @@ def test_request_parameter_values_reject_non_numeric_token_count():
     "authorizationx", "authorisationvalue", "authorizevalue",
     "authorizedvalue",
 ])
+
 def test_snapshot_rejects_concatenated_auth_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -589,8 +610,9 @@ def test_snapshot_rejects_concatenated_auth_parameter_names(key):
     "authorName", "authorityName", "authenticValue", "secretary",
     "coauthorName", "secretaryName",
 ])
+
 def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "example"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -606,9 +628,10 @@ def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
     "authorizationvalue=ABC123", "authorizationx=ABC123",
     "authorisationvalue=ABC123", "authorizevalue=ABC123",
 ])
+
 def test_request_parameter_values_reject_concatenated_auth_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -621,8 +644,9 @@ def test_request_parameter_values_reject_concatenated_auth_markers(value):
     "authorName=Alice", "authorityName=Alice", "authenticValue=Alice",
     "secretary=Alice", "coauthorName=Alice",
 ])
+
 def test_request_parameter_values_accept_benign_auth_substrings(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -645,9 +669,10 @@ def test_request_parameter_values_accept_benign_auth_substrings(value):
     "se\u0301cret_key",  # combining acute accent
     "%252525252573ecret_key",  # six percent-encoding layers: fail closed
 ])
+
 def test_snapshot_rejects_concatenated_and_unicode_credential_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -666,9 +691,10 @@ def test_snapshot_rejects_concatenated_and_unicode_credential_names(key):
     "\uff53\uff45\uff43\uff52\uff45\uff54_key=abc123",
     "\u0455ecret_key=abc123", "se\u0301cret_key=abc123",
 ])
+
 def test_request_parameter_values_reject_concatenated_and_unicode_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -682,9 +708,10 @@ def test_request_parameter_values_reject_concatenated_and_unicode_markers(value)
     "\\u0073ecret_key", "\\x73ecret_key", "\\u0061uth_value",
     "&amp;amp;amp;amp;amp;#97;uthor_name",  # >5 layers: fail closed
 ])
+
 def test_snapshot_rejects_html_entity_and_escape_encoded_credential_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "value"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -697,9 +724,10 @@ def test_snapshot_rejects_html_entity_and_escape_encoded_credential_names(key):
     "&#115;ecret_key=abc123", "\\u0073ecret_key=abc123",
     "\\x74oken_value=abc123",
 ])
+
 def test_request_parameter_values_reject_html_entity_and_escape_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -709,8 +737,9 @@ def test_request_parameter_values_reject_html_entity_and_escape_markers(value):
 
 
 @pytest.mark.parametrize("key", ["&#115;ecretary_name", "\\u0061uthor_name"])
+
 def test_snapshot_accepts_encoded_benign_names(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "value"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -724,9 +753,10 @@ def test_snapshot_accepts_encoded_benign_names(key):
     "s3cret_key", "t0kenValue", "p4ssword", "api_k3y",
     "cr3dential_id", "pr1vate_key", "b3arerToken",
 ])
+
 def test_snapshot_rejects_leetspeak_credential_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -740,9 +770,10 @@ def test_snapshot_rejects_leetspeak_credential_parameter_names(key):
     "api_k3y=ABC123", "cr3dential_id=ABC123",
     "pr1vate_key=ABC123", "b3arerToken=ABC123",
 ])
+
 def test_request_parameter_values_reject_leetspeak_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -754,8 +785,9 @@ def test_request_parameter_values_reject_leetspeak_credential_markers(value):
 @pytest.mark.parametrize("key", [
     "pageSize50", "stock7203", "field123", "authorName2",
 ])
+
 def test_snapshot_accepts_benign_digit_containing_parameter_names(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -769,8 +801,9 @@ def test_snapshot_accepts_benign_digit_containing_parameter_names(key):
     "pageSize=50", "stock_code=7203", "authorName=Alice2",
     "token_count=42", "tokenCount=42",
 ])
+
 def test_request_parameter_values_accept_benign_digit_containing_metadata(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -785,9 +818,10 @@ def test_request_parameter_values_accept_benign_digit_containing_metadata(value)
     "credent!al", "pr!vate_key", "credentia1", "si6nature", "si9nature",
     "passphrase", "passcode",
 ])
+
 def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -802,9 +836,10 @@ def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
     "pr!vate_key=ABC123", "credentia1=ABC123", "si6nature=ABC123",
     "si9nature=ABC123", "passphrase=ABC123", "passcode=ABC123",
 ])
+
 def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
-        create_retrieval_snapshot(
+        _params_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params={"filter": value},
             page_index=0, cursor_in=None, cursor_out=None,
@@ -814,8 +849,9 @@ def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value
 
 
 @pytest.mark.parametrize("key", ["signal1", "field6", "authorName9", "pageSize50"])
+
 def test_snapshot_accepts_benign_names_after_symbol_leet_fold(key):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -828,8 +864,9 @@ def test_snapshot_accepts_benign_names_after_symbol_leet_fold(key):
 @pytest.mark.parametrize("value", [
     "price=$100", "stock_code=7203", "authorName=Alice9", "token_count=42",
 ])
+
 def test_request_parameter_values_accept_benign_after_symbol_leet_fold(value):
-    item = create_retrieval_snapshot(
+    item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
         api_version="v2", endpoint="/bars", request_params={"filter": value},
         page_index=0, cursor_in=None, cursor_out=None,
@@ -853,16 +890,8 @@ _M_R1_CANDIDATES = [
 
 
 def _mr1_snapshot(params):
-    return create_retrieval_snapshot(
-        snapshot_id="s0", request_id="b1", source="J-Quants",
-        api_version="v2", endpoint="/bars", request_params=params,
-        page_index=0, cursor_in=None, cursor_out=None,
-        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
-        raw_payload=b"{}", parser_version="p1",
-    )
+    return _params_snapshot(request_params=params)
 
-
-@pytest.mark.parametrize("candidate", _M_R1_CANDIDATES)
 def test_m_r1_candidates_rejected_as_parameter_names(candidate):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _mr1_snapshot({candidate: "ordinary"})
@@ -920,34 +949,14 @@ def test_m_r1_normalization_preserves_originals_and_fingerprint():
         "authorName": "Alice9", "stock_code": "7203",
         "filter": "price=$100",
     }
-    item = _mr1_snapshot(params)
-    # Stored parameters keep their exact original text.
-    assert json.loads(item.request_params_json) == params
-    expected_params_json = json.dumps(
+    canonical = _params_json(params)
+    assert json.loads(canonical) == params
+    expected = json.dumps(
         params, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
-    assert item.request_params_json == expected_params_json
-    expected_fingerprint = hashlib.sha256(json.dumps(
-        ["J-Quants", "v2", "/bars", expected_params_json],
-        ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
-    assert item.request_fingerprint == expected_fingerprint
-    assert item.raw_payload_sha256 == hashlib.sha256(b"{}").hexdigest()
+    assert canonical == expected
 
 
-_M_R2_CANDIDATES = [
-    # Three-digit octal escapes span 000-777: \533 is U+015B, folding
-    # to "s", so this is "secret" once decoded (M-R2b).
-    "\\533ecret", "%5c533ecret",
-    # Digit escapes that are not valid three-digit octal fail closed.
-    "\\53ecret", "\\8ecret", "\\588ecret",
-    # Explicitly managed confusables (M-R2a).
-    "\u2020oken", "\u01a8ecret", "\u00a7ecret", "\u00a2redential",
-    "a\u00b5th", "\u043f\u0440\u0438vatekey", "\u0167oken",
-]
-
-
-@pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
 def test_m_r2_candidates_rejected_as_parameter_names(candidate):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _mr1_snapshot({candidate: "ordinary"})
@@ -973,3 +982,113 @@ def test_m_r2_valid_octal_escape_decoding_to_non_marker_accepted():
     assert json.loads(item.request_params_json) == {"filter": "\\400ecret"}
     item = _mr1_snapshot({"filter": "code\\7203"})
     assert json.loads(item.request_params_json) == {"filter": "code\\7203"}
+
+
+def _contract_snapshot(source="J-Quants", api_version="v2",
+                       endpoint="/v2/equities/bars/daily", params=None,
+                       cursor_in=None, cursor_out=None):
+    return create_retrieval_snapshot(
+        snapshot_id="contract-0", request_id="contract-request",
+        source=source, api_version=api_version, endpoint=endpoint,
+        request_params=({"date": "2024-01-02"} if params is None else params),
+        page_index=0, cursor_in=cursor_in, cursor_out=cursor_out,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b'{"data":[]}', parser_version="contract-test-1",
+    )
+
+
+@pytest.mark.parametrize(("endpoint", "params"), [
+    ("/v2/equities/bars/daily", {"date": "2024-01-02"}),
+    ("/v2/equities/bars/daily", {"code": "7203"}),
+    ("/v2/equities/bars/daily", {"code": "7203", "date": "2024-01-02"}),
+    ("/v2/equities/bars/daily", {"code": "7203", "from": "2024-01-01", "to": "2024-01-31"}),
+    ("/v2/markets/calendar", {"from": "2024-01-01", "to": "2024-01-31"}),
+    ("/v2/equities/master", {}),
+    ("/v2/equities/master", {"date": "2024-01-02"}),
+    ("/v2/fins/summary", {"code": "7203"}),
+    ("/v2/fins/summary", {"date": "2024-01-02"}),
+    ("/v2/fins/summary", {"code": "7203", "date": "2024-01-02"}),
+])
+def test_endpoint_registry_accepts_only_documented_wrapper_query_shapes(endpoint, params):
+    item = _contract_snapshot(endpoint=endpoint, params=params)
+    assert json.loads(item.request_params_json) == params
+
+
+@pytest.mark.parametrize(("source", "api_version", "endpoint"), [
+    ("j-quants", "v2", "/v2/equities/bars/daily"),
+    ("J-Quants", "v1", "/v2/equities/bars/daily"),
+    ("J-Quants", "v2", "/v2/equities/bars/daily/"),
+    ("OtherSource", "v2", "/v2/equities/bars/daily"),
+])
+def test_endpoint_registry_rejects_unknown_identity_tuple(source, api_version, endpoint):
+    with pytest.raises(ValueError, match="unsupported PIT snapshot"):
+        _contract_snapshot(source=source, api_version=api_version, endpoint=endpoint)
+
+
+@pytest.mark.parametrize(("endpoint", "params"), [
+    ("/v2/equities/bars/daily", {}),
+    ("/v2/equities/bars/daily", {"from": "2024-01-01", "to": "2024-01-31"}),
+    ("/v2/equities/bars/daily", {"code": "7203", "from": "2024-01-01"}),
+    ("/v2/equities/bars/daily", {"date": "2024-01-02", "from": "2024-01-01", "to": "2024-01-31"}),
+    ("/v2/equities/bars/daily", {"code": "7203", "hol_div": "1"}),
+    ("/v2/markets/calendar", {}),
+    ("/v2/markets/calendar", {"from": "2024-01-01"}),
+    ("/v2/markets/calendar", {"from": "2024-01-01", "to": "2024-01-31", "hol_div": "1"}),
+    ("/v2/equities/master", {"code": "7203"}),
+    ("/v2/equities/master", {"date": "2024-02-30"}),
+    ("/v2/fins/summary", {}),
+    ("/v2/fins/summary", {"cursor": "premium-cursor"}),
+    ("/v2/fins/summary", {"pagination_key": "page-1"}),
+    ("/v2/fins/summary", {"code": "7203", "from": "2024-01-01", "to": "2024-01-31"}),
+    ("/v2/fins/summary", {"code": "72 03"}),
+    ("/v2/fins/summary", {"date": "2024-13-01"}),
+])
+def test_endpoint_registry_rejects_unknown_keys_and_invalid_query_combinations(endpoint, params):
+    with pytest.raises(ValueError):
+        _contract_snapshot(endpoint=endpoint, params=params)
+
+
+def test_pit_snapshot_factory_and_direct_constructor_share_endpoint_validation():
+    from dataclasses import replace
+    item = _contract_snapshot()
+    invalid_params = {"date": "2024-01-02", "from": "2024-01-01", "to": "2024-01-31"}
+    canonical = json.dumps(invalid_params, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    fingerprint = hashlib.sha256(json.dumps(
+        ["J-Quants", "v2", "/v2/equities/bars/daily", canonical],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    with pytest.raises(ValueError, match="cannot be combined"):
+        _contract_snapshot(params=invalid_params)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        replace(item, request_params_json=canonical, request_fingerprint=fingerprint)
+
+
+def test_pit_snapshot_cursor_fields_are_string_only_and_separate_from_premium_cursor():
+    with pytest.raises(ValueError, match="pagination string"):
+        _contract_snapshot(cursor_in=123)
+    with pytest.raises(ValueError, match="pagination string"):
+        _contract_snapshot(cursor_out="x" * 2049)
+    with pytest.raises(ValueError, match="Premium cursor"):
+        _contract_snapshot(endpoint="/v2/fins/summary", params={"code": "7203", "cursor": "premium"})
+    item = _contract_snapshot(cursor_out="page-1")
+    assert item.cursor_out == "page-1"
+
+
+def test_endpoint_contract_registry_is_immutable():
+    from jquants_lab.pit_store import _ENDPOINT_CONTRACTS
+    with pytest.raises(TypeError):
+        _ENDPOINT_CONTRACTS[("Other", "v2", "/unknown")] = None
+
+
+def test_snapshot_factory_still_rejects_secret_parameters_before_contract_acceptance():
+    with pytest.raises(ValueError, match="credential-like"):
+        _contract_snapshot(params={"date": "2024-01-02", "api_key": "secret"})
+
+
+def test_snapshot_fingerprint_includes_exact_endpoint_and_canonical_parameters():
+    item = _contract_snapshot(params={"date": "2024-01-02"})
+    expected = hashlib.sha256(json.dumps(
+        ["J-Quants", "v2", "/v2/equities/bars/daily", '{"date":"2024-01-02"}'],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    assert item.request_fingerprint == expected

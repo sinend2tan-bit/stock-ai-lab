@@ -16,6 +16,7 @@ import math
 import re
 import unicodedata
 from typing import Any, Mapping, Sequence
+from types import MappingProxyType
 from urllib.parse import unquote
 
 _SECRET_KEYS = {
@@ -404,6 +405,114 @@ def _params_json(params: Mapping[str, Any]) -> str:
     return json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+
+@dataclass(frozen=True)
+class _EndpointContract:
+    allowed_params: frozenset[str]
+    mode: str
+
+
+# Immutable, intentionally limited to the four J-Quants V2 wrappers used by PIT.
+_ENDPOINT_CONTRACTS = MappingProxyType({
+    ("J-Quants", "v2", "/v2/equities/bars/daily"): _EndpointContract(
+        frozenset({"code", "date", "from", "to"}), "daily_bars"
+    ),
+    ("J-Quants", "v2", "/v2/markets/calendar"): _EndpointContract(
+        frozenset({"from", "to"}), "calendar"
+    ),
+    ("J-Quants", "v2", "/v2/equities/master"): _EndpointContract(
+        frozenset({"date"}), "listed_master"
+    ),
+    ("J-Quants", "v2", "/v2/fins/summary"): _EndpointContract(
+        frozenset({"code", "date"}), "financial_summary"
+    ),
+})
+
+
+def _validate_api_date(value: Any, field: str) -> None:
+    if type(value) is not str or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+        raise ValueError(f"{field} must be a canonical YYYY-MM-DD string")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid YYYY-MM-DD date") from exc
+    if parsed.isoformat() != value:
+        raise ValueError(f"{field} must be a canonical YYYY-MM-DD string")
+
+
+def _validate_security_code(value: Any, field: str = "code") -> None:
+    if type(value) is not str or re.fullmatch(r"[0-9A-Z]{4,5}", value) is None:
+        raise ValueError(f"{field} must be a canonical 4- or 5-character uppercase alphanumeric code")
+
+
+def _validate_page_cursor(value: Any, field: str) -> None:
+    # Provider documents an opaque string, not a character alphabet.
+    # Keep it separate from request_params/fingerprint; Premium 'cursor' is distinct.
+    if type(value) is not str or not value or len(value) > 2048:
+        raise ValueError(f"{field} must be a non-empty pagination string of at most 2048 characters")
+
+
+def _validate_snapshot_request(
+    source: Any, api_version: Any, endpoint: Any, params: Any
+) -> None:
+    """Validate exact source/version/endpoint identity and wrapper query grammar."""
+    contract = _ENDPOINT_CONTRACTS.get((source, api_version, endpoint))
+    if contract is None:
+        raise ValueError("unsupported PIT snapshot source, API version, or endpoint")
+    if not isinstance(params, dict):
+        raise ValueError("request_params must be a JSON object")
+    if "cursor" in params:
+        raise ValueError("Premium cursor is not supported; it is distinct from pagination_key")
+    if "pagination_key" in params:
+        raise ValueError("pagination_key must be stored separately as cursor_in/cursor_out")
+    unknown = set(params) - contract.allowed_params
+    if unknown:
+        raise ValueError(f"request_params contains unsupported endpoint parameters: {sorted(unknown)!r}")
+    for key, value in params.items():
+        if type(value) is not str:
+            raise ValueError(f"request_params[{key!r}] must be a string for this endpoint")
+
+    if contract.mode == "daily_bars":
+        has_code, has_date = "code" in params, "date" in params
+        has_from, has_to = "from" in params, "to" in params
+        if has_from != has_to:
+            raise ValueError("daily bars from and to must be supplied together")
+        if has_date and (has_from or has_to):
+            raise ValueError("daily bars date cannot be combined with from/to")
+        if (has_from or has_to) and not has_code:
+            raise ValueError("daily bars from/to range requires code")
+        if not has_code and not has_date:
+            raise ValueError("daily bars requires code or date")
+        if has_code:
+            _validate_security_code(params["code"])
+        if has_date:
+            _validate_api_date(params["date"], "date")
+        if has_from:
+            _validate_api_date(params["from"], "from")
+            _validate_api_date(params["to"], "to")
+            if params["from"] > params["to"]:
+                raise ValueError("daily bars from must not be after to")
+    elif contract.mode == "calendar":
+        if set(params) != {"from", "to"}:
+            raise ValueError("calendar requires both from and to")
+        _validate_api_date(params["from"], "from")
+        _validate_api_date(params["to"], "to")
+        if params["from"] > params["to"]:
+            raise ValueError("calendar from must not be after to")
+    elif contract.mode == "listed_master":
+        if "date" in params:
+            _validate_api_date(params["date"], "date")
+    elif contract.mode == "financial_summary":
+        if not params:
+            raise ValueError("financial summary requires code or date")
+        if "code" in params:
+            _validate_security_code(params["code"])
+        if "date" in params:
+            _validate_api_date(params["date"], "date")
+    else:  # pragma: no cover - immutable registry invariant
+        raise ValueError("unknown PIT endpoint contract")
+
+
 @dataclass(frozen=True)
 class RetrievalSnapshot:
     snapshot_id: str
@@ -434,8 +543,10 @@ class RetrievalSnapshot:
         if type(self.page_index) is not int or self.page_index < 0:
             raise ValueError("page_index must be a non-negative integer")
         if self.cursor_in is not None:
+            _validate_page_cursor(self.cursor_in, "cursor_in")
             _text(self.cursor_in, "cursor_in")
         if self.cursor_out is not None:
+            _validate_page_cursor(self.cursor_out, "cursor_out")
             _text(self.cursor_out, "cursor_out")
         if (not self.endpoint.startswith("/") or "?" in self.endpoint
                 or "#" in self.endpoint or "%" in self.endpoint):
@@ -455,6 +566,7 @@ class RetrievalSnapshot:
             raise ValueError("request_params_json must be canonical JSON") from exc
         if _params_json(parsed_params) != self.request_params_json:
             raise ValueError("request_params_json must be canonical JSON")
+        _validate_snapshot_request(self.source, self.api_version, self.endpoint, parsed_params)
         expected = hashlib.sha256(json.dumps(
             [self.source, self.api_version, self.endpoint, self.request_params_json],
             ensure_ascii=False, separators=(",", ":"),
@@ -478,6 +590,11 @@ def create_retrieval_snapshot(
                         ("endpoint", endpoint), ("parser_version", parser_version)):
         _text(value, name)
     params = _params_json(request_params)
+    _validate_snapshot_request(source, api_version, endpoint, json.loads(params))
+    if cursor_in is not None:
+        _validate_page_cursor(cursor_in, "cursor_in")
+    if cursor_out is not None:
+        _validate_page_cursor(cursor_out, "cursor_out")
     fingerprint = hashlib.sha256(json.dumps(
         [source, api_version, endpoint, params], ensure_ascii=False,
         separators=(",", ":"),

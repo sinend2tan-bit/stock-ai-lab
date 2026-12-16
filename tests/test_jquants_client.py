@@ -694,11 +694,13 @@ def test_auto_detected_data_field_rejects_non_object_records():
         _extract_records({"rows": [1, 2]}, None)
 
 
-def test_pagination_key_must_be_string_or_int():
-    transport = FakeTransport([page([], pagination_key=["a"])])
+@pytest.mark.parametrize("bad_key", [123, True, ["a"], {"key": "value"}])
+def test_pagination_key_must_be_a_string(bad_key):
+    transport = FakeTransport([page([], pagination_key=bad_key)])
     client = make_client(transport)
-    with pytest.raises(PaginationError):
+    with pytest.raises(PaginationError, match="must be a string"):
         client.get_daily_bars("2026-01-05")
+    assert len(transport.calls) == 1
 
 
 def test_config_rejects_non_string_api_key():
@@ -928,3 +930,11 @@ def test_dedupe_treats_decimal_scale_variants_as_same_numeric_payload():
     unique, duplicates = dedupe_records(rows, ("Date", "Code"))
     assert duplicates == 1
     assert len(unique) == 1
+
+
+def test_financial_summary_requires_code_or_date_before_transport():
+    transport = FakeTransport([])
+    client = make_client(transport)
+    with pytest.raises(ValueError, match="either code or date"):
+        client.get_financial_summary()
+    assert transport.calls == []
