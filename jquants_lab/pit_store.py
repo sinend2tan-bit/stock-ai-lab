@@ -416,11 +416,22 @@ def _has_marker_skeleton_confusable(value: str) -> bool:
             return chars[:-1] + "?]"
         return f"[{chars}?]"
 
-    for marker in _AMBIGUOUS_MARKERS:
+    def matches(marker: str, text: str) -> bool:
         pattern = "".join(letter_class(char) for char in marker)
-        if re.search(pattern, compact):
-            return True
-    return False
+        return re.search(pattern, text) is not None
+
+    auth_family = (
+        "authorization", "authorisation", "authentication",
+        "authenticator", "authorize", "authorise",
+    )
+    # Judge credential forms that contain benign substrings before stripping
+    # ordinary words such as "author" or "authority".
+    if any(matches(marker, compact) for marker in auth_family):
+        return True
+    stripped = compact
+    for benign in _BENIGN_COMPACT_WORDS:
+        stripped = stripped.replace(benign, "")
+    return any(matches(marker, stripped) for marker in _AMBIGUOUS_MARKERS)
 
 
 def _contains_credential_marker(value: str, *, field: str | None = None) -> bool:
