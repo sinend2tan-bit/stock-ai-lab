@@ -21,6 +21,7 @@ def snapshot(
     snapshot_id="s0",
     payload=b'{"data":[1,2,3]}',
     endpoint="/v2/equities/bars/daily",
+    request_params=None,
     cursor_out=None,
 ):
     return create_retrieval_snapshot(
@@ -29,7 +30,10 @@ def snapshot(
         source="J-Quants",
         api_version="v2",
         endpoint=endpoint,
-        request_params={"from": "2024-01-01", "to": "2024-01-31"},
+        request_params=(
+            {"code": "7203", "from": "2024-01-01", "to": "2024-01-31"}
+            if request_params is None else request_params
+        ),
         page_index=0,
         cursor_in=None,
         cursor_out=cursor_out,
@@ -188,7 +192,7 @@ def test_vault_read_back_rejects_same_id_with_different_snapshot_metadata():
     different_identity = snapshot(
         snapshot_id=stored.snapshot_id,
         payload=raw,
-        endpoint="/v2/equities/bars/daily/revised",
+        request_params={"code": "1332", "date": "2024-01-02"},
     )
     vault = InMemoryRawPayloadVault()
     vault.put(stored, raw)
@@ -360,7 +364,10 @@ def test_strict_as_of_from_vault_rejects_duplicate_record_observations():
 
 def test_parser_rejects_unapproved_provider_or_endpoint_schema():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
-    snap = snapshot(payload=raw, endpoint="/v2/fins/summary")
+    snap = snapshot(
+        payload=raw, endpoint="/v2/fins/summary",
+        request_params={"code": "7203"},
+    )
 
     with pytest.raises(RawPayloadVaultError, match="only supports"):
         derive_event_observation(snap, raw, record_ordinal=0)
