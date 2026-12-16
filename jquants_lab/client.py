@@ -34,7 +34,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import date as _date
 from typing import Any, Callable, Mapping, Optional, Sequence
-from .route_contract import validate_endpoint_request
+from .route_contract import validate_endpoint_request, validate_security_code
 
 API_KEY_ENV_VAR = "JQUANTS_API_KEY"
 BASE_URL_ENV_VAR = "JQUANTS_BASE_URL"
@@ -707,9 +707,8 @@ class JQuantsClient:
 
     @staticmethod
     def _validate_code(code: str) -> str:
-        """銘柄コードを通信前に検証する（前後空白・空・非文字列を拒否）。"""
-        if not isinstance(code, str) or not code or code != code.strip():
-            raise ValueError("code must be a non-empty string without surrounding spaces")
+        """J-Quantsの銘柄コードを共有契約で通信前に検証する。"""
+        validate_security_code(code)
         return code
 
     def get_daily_bars(

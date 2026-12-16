@@ -241,6 +241,10 @@ def test_listed_info_normalizes_compact_date_before_transport():
         {"code": " 7203 "},
         {"code": ""},
         {"code": 7203},
+        {"code": "130a"},
+        {"code": "日本語"},
+        {"code": "%31%33%30A"},
+        {"code": "\\x130A"},
         {"date": "2024-02-30"},
         {"date": "2024-W01-1"},
         {"code": "7203", "date": "２０２４-０１-０９"},
@@ -753,6 +757,14 @@ def test_daily_bars_supports_code_for_full_available_history():
     transport = FakeTransport([page([])])
     make_client(transport).get_daily_bars(code="130A")
     assert transport.calls[0]["params"] == {"code": "130A"}
+
+
+@pytest.mark.parametrize("code", ["130a", "日本語", "%31%33%30A", "\\x130A"])
+def test_daily_bars_rejects_noncanonical_security_code_before_transport(code):
+    transport = FakeTransport([])
+    with pytest.raises(ValueError):
+        make_client(transport).get_daily_bars(code=code)
+    assert transport.calls == []
 
 
 def test_daily_bars_rejects_invalid_query_combinations_before_transport():

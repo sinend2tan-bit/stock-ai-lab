@@ -45,7 +45,8 @@ def _validate_date(value: Any, field: str) -> None:
         raise ValueError(f"{field} must be a canonical YYYY-MM-DD string")
 
 
-def _validate_code(value: Any) -> None:
+def validate_security_code(value: Any) -> None:
+    """Validate the J-Quants security-code grammar shared by transport and PIT."""
     if type(value) is not str or re.fullmatch(r"[0-9A-Z]{4,5}", value) is None:
         raise ValueError("code must be a canonical 4- or 5-character uppercase alphanumeric code")
 
@@ -94,7 +95,7 @@ def validate_endpoint_request(
         if not has_code and not has_date:
             raise ValueError("daily bars requires code or date")
         if has_code:
-            _validate_code(params["code"])
+            validate_security_code(params["code"])
         if has_date:
             _validate_date(params["date"], "date")
         if has_from:
