@@ -41,6 +41,11 @@ def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
     {"passwd": "ordinary"},
     {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
 ])
+@pytest.mark.parametrize("params", [
+    {"api_key": "secret"}, {"Authorization": "Bearer secret"},
+    {"passwd": "ordinary"},
+    {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
+])
 def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
     with pytest.raises(ValueError):
         _params_snapshot(
@@ -86,6 +91,27 @@ def test_snapshot_preserves_non_secret_filter_parameter_value():
     ],
 )
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter": "Bearer abcdefghijklmnop"},
+        {"filter": "Bearer x"},
+        {"filter": "Basic YWJjZGVmZ2hpamts"},
+        {"filter": "api_key=secret-value"},
+        {"filter": "authorization: Bearer abcdefghijklmnop"},
+        {"filter": "password: secret-value"},
+        {"filter": "https://example.invalid/data?access_token=secret-value"},
+        {"filter": "cookie=secret-value"},
+        {"filter": "session_id=secret-value"},
+        {"filter": "private_key=secret-value"},
+        {"filter": "accessKey=secret-value"},
+        {"filter": "authCode=secret-value"},
+        {"filter": "auth=credential-value"},
+        {"filter": "AUTH:credential-value"},
+        {"filter": "credential_id=secret-value"},
+        {"filter": "signature=secret-value"},
+    ],
+)
 def test_snapshot_rejects_credential_material_in_benign_request_parameter_values(params):
     with pytest.raises(ValueError, match="credential-like material"):
         _params_snapshot(
@@ -329,6 +355,15 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
         "bearer", "pwd", "auth%5Fvalue",
     ],
 )
+@pytest.mark.parametrize(
+    "key",
+    [
+        "cookie", "session_id", "private_key", "accessKey", "authCode",
+        "credential_id", "signature", "api-key", "access_key", "auth_code",
+        "private-key", "my_auth", "auth_value", "user_auth", "xauth",
+        "bearer", "pwd", "auth%5Fvalue",
+    ],
+)
 def test_snapshot_rejects_credential_bearing_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -372,6 +407,14 @@ def test_direct_snapshot_constructor_normalizes_deep_json_recursion():
     "/bars/%2523fragment",
     "/bars/%2Fencoded-segment",
 ])
+@pytest.mark.parametrize("endpoint", [
+    "/bars/%3Ftoken%3Dsecret",
+    "/bars/%23fragment",
+    "/bars/%3fquery",
+    "/bars/%253Ftoken%253Dsecret",
+    "/bars/%2523fragment",
+    "/bars/%2Fencoded-segment",
+])
 def test_snapshot_factory_rejects_percent_encoded_endpoint_paths(endpoint):
     with pytest.raises(ValueError, match="percent-encoding"):
         create_retrieval_snapshot(
@@ -391,6 +434,14 @@ def test_snapshot_factory_rejects_percent_encoded_endpoint_paths(endpoint):
     "/bars/%2523fragment",
     "/bars/%2Fencoded-segment",
 ])
+@pytest.mark.parametrize("endpoint", [
+    "/bars/%3Ftoken%3Dsecret",
+    "/bars/%23fragment",
+    "/bars/%3fquery",
+    "/bars/%253Ftoken%253Dsecret",
+    "/bars/%2523fragment",
+    "/bars/%2Fencoded-segment",
+])
 def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endpoint):
     from dataclasses import replace
 
@@ -399,6 +450,31 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
         replace(item, endpoint=endpoint)
 
 
+@pytest.mark.parametrize("value", [
+    "auth_code=credential-value",
+    "auth_key=credential-value",
+    "custom_token=credential-value",
+    "passwd=credential-value",
+    "prefix_auth_code=credential-value",
+    "xcustom_token=credential-value",
+    "secret_key=credential-value",
+    "password_hash=credential-value",
+    "api_key_id=credential-value",
+    "auth_code_value=credential-value",
+    "prefix_secret_key=credential-value",
+    "xpassword_hash=credential-value",
+    "SECRET_KEY=credential-value",
+    "api-key-id=credential-value",
+    "secret%5Fkey%3Dcredential-value",
+    '"secret_key":"credential-value"',
+    "secret.key=credential-value",
+    "secret__key=credential-value",
+    "bearer:credential-value",
+    "pwd:credential-value",
+    "auth code=credential-value",
+    "secret%255Fkey%253Dcredential-value",
+    "secret_key=",
+])
 @pytest.mark.parametrize("value", [
     "auth_code=credential-value",
     "auth_key=credential-value",
@@ -442,6 +518,11 @@ def test_request_parameter_values_reject_compound_credential_markers(value):
     "secretary=Alice",
 ])
 
+@pytest.mark.parametrize("value", [
+    "author_name=Alice",
+    "author_id=42",
+    "secretary=Alice",
+])
 def test_request_parameter_values_accept_non_secret_metadata(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -458,6 +539,10 @@ def test_request_parameter_values_accept_non_secret_metadata(value):
     "secretKey", "myOAuthValue", "OAuthValue", "MyAuthValue", "auth1Value",
 ])
 
+@pytest.mark.parametrize("key", [
+    "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
+    "secretKey", "myOAuthValue", "OAuthValue", "MyAuthValue", "auth1Value",
+])
 def test_snapshot_rejects_camel_case_credential_parameter_names_oauth_variants(key):
     with pytest.raises(ValueError, match="credentials or secrets"):
         _params_snapshot(
@@ -475,6 +560,11 @@ def test_snapshot_rejects_camel_case_credential_parameter_names_oauth_variants(k
     "authorityName", "authenticValue", "pageSize", "sortOrder",
 ])
 
+@pytest.mark.parametrize("key", [
+    "authorName", "author_name", "author_id", "secretary",
+    "secretaryName", "token_count", "tokenCount", "coauthorName",
+    "authorityName", "authenticValue", "pageSize", "sortOrder",
+])
 def test_snapshot_accepts_benign_camel_case_parameter_names(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -495,6 +585,14 @@ def test_snapshot_accepts_benign_camel_case_parameter_names(key):
     "token_count=ABC123", "token_count=42x", "x=token_count=42",
 ])
 
+@pytest.mark.parametrize("value", [
+    "authValue=ABC123", "myAuthValue=ABC123", "secretValue=ABC123",
+    "secretKey=ABC123", "tokenValue=ABC123", "passwordValue=ABC123",
+    "apiKeyValue=ABC123", "authCodeValue=ABC123", "cookieValue=ABC123",
+    "passwdValue=ABC123", "myOAuthValue=ABC123", "OAuthValue=ABC123",
+    "auth1=ABC123", "auth1Value=ABC123", "my%41uthValue=ABC123",
+    "token_count=ABC123", "token_count=42x", "x=token_count=42",
+])
 def test_request_parameter_values_reject_camel_case_and_secret_token_count_values(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -512,6 +610,11 @@ def test_request_parameter_values_reject_camel_case_and_secret_token_count_value
     "token_count=42", "tokenCount=42", "token_count=42.5",
 ])
 
+@pytest.mark.parametrize("value", [
+    "authorName=Alice", "secretaryName=Alice", "coauthorName=Alice",
+    "authorityName=Alice", "authenticValue=Alice", "pageSize=50", "sortOrder=asc",
+    "token_count=42", "tokenCount=42", "token_count=42.5",
+])
 def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_count(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -531,6 +634,13 @@ def test_request_parameter_values_accept_benign_camel_case_and_numeric_token_cou
     ],
 )
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "myAuthValue", "userAuthValue", "mySecretValue", "secretValue",
+        "secretKey", "myOAuthValue", "apiKeyValue", "accessTokenValue",
+    ],
+)
 def test_snapshot_rejects_camel_case_credential_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -551,6 +661,14 @@ def test_snapshot_rejects_camel_case_credential_parameter_names(key):
     ],
 )
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "authValue=credential-value", "secretKey=credential-value",
+        "tokenValue=credential-value", "apiKeyValue=credential-value",
+        "myOAuthValue=credential-value", "accessTokenValue=credential-value",
+    ],
+)
 def test_request_parameter_values_reject_camel_case_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -595,6 +713,13 @@ def test_request_parameter_values_reject_non_numeric_token_count():
     "authorizedvalue",
 ])
 
+@pytest.mark.parametrize("key", [
+    "xauthValue", "xauthvalue", "myauthValue", "myAuthValue",
+    "myOAuthValue", "valueAuthx", "authentication", "authenticatorName",
+    "authorizationvalue", "myauthorization", "xauthorization",
+    "authorizationx", "authorisationvalue", "authorizevalue",
+    "authorizedvalue",
+])
 def test_snapshot_rejects_concatenated_auth_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -611,6 +736,10 @@ def test_snapshot_rejects_concatenated_auth_parameter_names(key):
     "coauthorName", "secretaryName",
 ])
 
+@pytest.mark.parametrize("key", [
+    "authorName", "authorityName", "authenticValue", "secretary",
+    "coauthorName", "secretaryName",
+])
 def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -629,6 +758,12 @@ def test_snapshot_accepts_benign_auth_substring_parameter_names(key):
     "authorisationvalue=ABC123", "authorizevalue=ABC123",
 ])
 
+@pytest.mark.parametrize("value", [
+    "xauthValue=ABC123", "xauthvalue=ABC123", "myauthValue=ABC123",
+    "myAuthValue=ABC123", "myOAuthValue=ABC123",
+    "authorizationvalue=ABC123", "authorizationx=ABC123",
+    "authorisationvalue=ABC123", "authorizevalue=ABC123",
+])
 def test_request_parameter_values_reject_concatenated_auth_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -645,6 +780,10 @@ def test_request_parameter_values_reject_concatenated_auth_markers(value):
     "secretary=Alice", "coauthorName=Alice",
 ])
 
+@pytest.mark.parametrize("value", [
+    "authorName=Alice", "authorityName=Alice", "authenticValue=Alice",
+    "secretary=Alice", "coauthorName=Alice",
+])
 def test_request_parameter_values_accept_benign_auth_substrings(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -670,6 +809,19 @@ def test_request_parameter_values_accept_benign_auth_substrings(value):
     "%252525252573ecret_key",  # six percent-encoding layers: fail closed
 ])
 
+@pytest.mark.parametrize("key", [
+    "secretvalue", "mysecretvalue", "xsecret", "secretx", "authorsecret",
+    "secretarysecret", "coauthorsecret", "tokenvalue", "passwordvalue",
+    "pwdvalue", "xpwd", "cookievalue", "apikeyvalue", "bearerx", "xbearer",
+    "sessionvalue", "signaturevalue",
+    "\uff53\uff45\uff43\uff52\uff45\uff54_key",  # fullwidth secret_key
+    "\uff41\uff55\uff54\uff48_value",  # fullwidth auth_value
+    "\uff54\uff4f\uff4b\uff45\uff4e_value",  # fullwidth token_value
+    "\u0455ecret_key",  # Cyrillic lookalike s
+    "s\u0435cret_key",  # Cyrillic lookalike e
+    "se\u0301cret_key",  # combining acute accent
+    "%252525252573ecret_key",  # six percent-encoding layers: fail closed
+])
 def test_snapshot_rejects_concatenated_and_unicode_credential_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -692,6 +844,16 @@ def test_snapshot_rejects_concatenated_and_unicode_credential_names(key):
     "\u0455ecret_key=abc123", "se\u0301cret_key=abc123",
 ])
 
+@pytest.mark.parametrize("value", [
+    "secretvalue=ABC123", "mysecretvalue=ABC123", "secretx=ABC123",
+    "tokenvalue=ABC123", "passwordvalue=ABC123", "pwdvalue=ABC123",
+    "xpwd=ABC123", "cookievalue=ABC123", "apikeyvalue=ABC123",
+    "bearerx=ABC123", "xbearer=ABC123", "xbearer ABC123",
+    "sessionvalue=ABC123", "signaturevalue=ABC123",
+    "%252525252573ecret_key=abc123",
+    "\uff53\uff45\uff43\uff52\uff45\uff54_key=abc123",
+    "\u0455ecret_key=abc123", "se\u0301cret_key=abc123",
+])
 def test_request_parameter_values_reject_concatenated_and_unicode_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -709,6 +871,11 @@ def test_request_parameter_values_reject_concatenated_and_unicode_markers(value)
     "&amp;amp;amp;amp;amp;#97;uthor_name",  # >5 layers: fail closed
 ])
 
+@pytest.mark.parametrize("key", [
+    "&#115;ecret_key", "&#x73;ecret_key", "&amp;#115;ecret_key",
+    "\\u0073ecret_key", "\\x73ecret_key", "\\u0061uth_value",
+    "&amp;amp;amp;amp;amp;#97;uthor_name",  # >5 layers: fail closed
+])
 def test_snapshot_rejects_html_entity_and_escape_encoded_credential_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -725,6 +892,10 @@ def test_snapshot_rejects_html_entity_and_escape_encoded_credential_names(key):
     "\\x74oken_value=abc123",
 ])
 
+@pytest.mark.parametrize("value", [
+    "&#115;ecret_key=abc123", "\\u0073ecret_key=abc123",
+    "\\x74oken_value=abc123",
+])
 def test_request_parameter_values_reject_html_entity_and_escape_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -754,6 +925,10 @@ def test_snapshot_accepts_encoded_benign_names(key):
     "cr3dential_id", "pr1vate_key", "b3arerToken",
 ])
 
+@pytest.mark.parametrize("key", [
+    "s3cret_key", "t0kenValue", "p4ssword", "api_k3y",
+    "cr3dential_id", "pr1vate_key", "b3arerToken",
+])
 def test_snapshot_rejects_leetspeak_credential_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -771,6 +946,11 @@ def test_snapshot_rejects_leetspeak_credential_parameter_names(key):
     "pr1vate_key=ABC123", "b3arerToken=ABC123",
 ])
 
+@pytest.mark.parametrize("value", [
+    "s3cret_key=ABC123", "t0kenValue=ABC123", "p4ssword=ABC123",
+    "api_k3y=ABC123", "cr3dential_id=ABC123",
+    "pr1vate_key=ABC123", "b3arerToken=ABC123",
+])
 def test_request_parameter_values_reject_leetspeak_credential_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -786,6 +966,9 @@ def test_request_parameter_values_reject_leetspeak_credential_markers(value):
     "pageSize50", "stock7203", "field123", "authorName2",
 ])
 
+@pytest.mark.parametrize("key", [
+    "pageSize50", "stock7203", "field123", "authorName2",
+])
 def test_snapshot_accepts_benign_digit_containing_parameter_names(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -802,6 +985,10 @@ def test_snapshot_accepts_benign_digit_containing_parameter_names(key):
     "token_count=42", "tokenCount=42",
 ])
 
+@pytest.mark.parametrize("value", [
+    "pageSize=50", "stock_code=7203", "authorName=Alice2",
+    "token_count=42", "tokenCount=42",
+])
 def test_request_parameter_values_accept_benign_digit_containing_metadata(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -819,6 +1006,11 @@ def test_request_parameter_values_accept_benign_digit_containing_metadata(value)
     "passphrase", "passcode",
 ])
 
+@pytest.mark.parametrize("key", [
+    "p@ssword", "$ecret", "pa" + chr(36) * 2 + "word", "@uth", "ap!key",
+    "credent!al", "pr!vate_key", "credentia1", "si6nature", "si9nature",
+    "passphrase", "passcode",
+])
 def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -837,6 +1029,12 @@ def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
     "si9nature=ABC123", "passphrase=ABC123", "passcode=ABC123",
 ])
 
+@pytest.mark.parametrize("value", [
+    "p@ssword=ABC123", "$ecret=ABC123", "pa" + chr(36) * 2 + "word=ABC123",
+    "@uth=ABC123", "ap!key=ABC123", "credent!al=ABC123",
+    "pr!vate_key=ABC123", "credentia1=ABC123", "si6nature=ABC123",
+    "si9nature=ABC123", "passphrase=ABC123", "passcode=ABC123",
+])
 def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
         _params_snapshot(
@@ -865,6 +1063,9 @@ def test_snapshot_accepts_benign_names_after_symbol_leet_fold(key):
     "price=$100", "stock_code=7203", "authorName=Alice9", "token_count=42",
 ])
 
+@pytest.mark.parametrize("value", [
+    "price=$100", "stock_code=7203", "authorName=Alice9", "token_count=42",
+])
 def test_request_parameter_values_accept_benign_after_symbol_leet_fold(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -892,6 +1093,7 @@ _M_R1_CANDIDATES = [
 def _mr1_snapshot(params):
     return _params_snapshot(request_params=params)
 
+@pytest.mark.parametrize("candidate", _M_R1_CANDIDATES)
 def test_m_r1_candidates_rejected_as_parameter_names(candidate):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _mr1_snapshot({candidate: "ordinary"})
@@ -929,6 +1131,13 @@ def test_m_r1_benign_parameter_names_accepted_and_preserved(key):
     "basicInfo=ordinary", "sessionCount=42", "cookieCount=42",
     "signatureCount=42", "tokenized=ordinary", "pr1vate=ordinary",
 ])
+@pytest.mark.parametrize("value", [
+    "token_count=42", "authorName=Alice9", "stock_code=7203",
+    "price=$100", "author_name=Alice", "signal1=ordinary",
+    "pageSize50=ordinary", "stock7203=ordinary",
+    "basicInfo=ordinary", "sessionCount=42", "cookieCount=42",
+    "signatureCount=42", "tokenized=ordinary", "pr1vate=ordinary",
+])
 def test_m_r1_benign_values_accepted_and_preserved(value):
     item = _mr1_snapshot({"filter": value})
     assert json.loads(item.request_params_json) == {"filter": value}
@@ -957,6 +1166,7 @@ def test_m_r1_normalization_preserves_originals_and_fingerprint():
     assert canonical == expected
 
 
+@pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
 def test_m_r2_candidates_rejected_as_parameter_names(candidate):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _mr1_snapshot({candidate: "ordinary"})
