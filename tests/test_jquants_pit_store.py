@@ -781,8 +781,9 @@ def test_request_parameter_values_accept_benign_digit_containing_metadata(value)
 
 
 @pytest.mark.parametrize("key", [
-    "p@ssword", "$ecret", "@uth", "ap!key", "credentia1",
-    "si6nature", "si9nature", "passphrase", "passcode",
+    "p@ssword", "$ecret", "pa$word", "@uth", "ap!key",
+    "credent!al", "pr!vate_key", "credentia1", "si6nature", "si9nature",
+    "passphrase", "passcode",
 ])
 def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
@@ -796,9 +797,10 @@ def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
 
 
 @pytest.mark.parametrize("value", [
-    "p@ssword=ABC123", "$ecret=ABC123", "@uth=ABC123", "ap!key=ABC123",
-    "credentia1=ABC123", "si6nature=ABC123", "si9nature=ABC123",
-    "passphrase=ABC123", "passcode=ABC123",
+    "p@ssword=ABC123", "$ecret=ABC123", "pa$word=ABC123",
+    "@uth=ABC123", "ap!key=ABC123", "credent!al=ABC123",
+    "pr!vate_key=ABC123", "credentia1=ABC123", "si6nature=ABC123",
+    "si9nature=ABC123", "passphrase=ABC123", "passcode=ABC123",
 ])
 def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value):
     with pytest.raises(ValueError, match="credential-like"):
