@@ -45,10 +45,21 @@ def _validate_date(value: Any, field: str) -> None:
         raise ValueError(f"{field} must be a canonical YYYY-MM-DD string")
 
 
+_SECURITY_CODE_RE = re.compile(
+    r"[0-9][0-9ACDFGHJKLMNPRSTUWXY][0-9][0-9ACDFGHJKLMNPRSTUWXY](?:[0-9])?"
+)
+
+
 def validate_security_code(value: Any) -> None:
-    """Validate the J-Quants security-code grammar shared by transport and PIT."""
-    if type(value) is not str or re.fullmatch(r"[0-9A-Z]{4,5}", value) is None:
-        raise ValueError("code must be a canonical 4- or 5-character uppercase alphanumeric code")
+    """Validate JPX's four-character specific-name code plus optional reserve digit.
+
+    Letters are permitted only in positions 2 and 4 of the four-character
+    specific-name code, using the 19 uppercase letters JPX allows there.
+    The optional fifth reserve-code position remains numeric under the
+    currently documented code assignment convention.
+    """
+    if type(value) is not str or _SECURITY_CODE_RE.fullmatch(value) is None:
+        raise ValueError("code must match the canonical JPX 4-character code with optional numeric reserve digit")
 
 
 def validate_endpoint_request(

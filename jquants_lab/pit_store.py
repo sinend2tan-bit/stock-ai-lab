@@ -17,7 +17,7 @@ import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 from urllib.parse import unquote
-from .route_contract import _ENDPOINT_CONTRACTS, validate_endpoint_request
+from .route_contract import _ENDPOINT_CONTRACTS, validate_endpoint_request, validate_security_code
 
 _SECRET_KEYS = {
     "api_key", "apikey", "authorization", "auth", "token", "access_token",
@@ -199,6 +199,7 @@ def _is_allowed_mixed_unicode(char: str) -> bool:
         0x3000 <= codepoint <= 0x30FF
         or 0x3400 <= codepoint <= 0x4DBF
         or 0x4E00 <= codepoint <= 0x9FFF
+        or 0xFF61 <= codepoint <= 0xFF9F
     ):
         return True
     if unicodedata.category(char) in {"Mn", "Me"}:
@@ -480,8 +481,10 @@ def _validate_api_date(value: Any, field: str) -> None:
 
 
 def _validate_security_code(value: Any, field: str = "code") -> None:
-    if type(value) is not str or re.fullmatch(r"[0-9A-Z]{4,5}", value) is None:
-        raise ValueError(f"{field} must be a canonical 4- or 5-character uppercase alphanumeric code")
+    try:
+        validate_security_code(value)
+    except ValueError as exc:
+        raise ValueError(f"{field} must match the canonical JPX 4-character code with optional numeric reserve digit") from exc
 
 
 def _validate_page_cursor(value: Any, field: str) -> None:
@@ -617,8 +620,7 @@ class EventObservation:
             raise ValueError("observation must use the exact EventObservation type")
         _text(self.snapshot_id, "snapshot_id")
         _text(self.code, "code")
-        if re.fullmatch(r"[0-9A-Z]{4,5}", self.code) is None:
-            raise ValueError("code must be a canonical 4- or 5-character uppercase alphanumeric J-Quants security code")
+        _validate_security_code(self.code, "code")
         factor_token = _text(self.adjustment_factor_token, "adjustment_factor_token")
         if len(factor_token) > 64:
             raise ValueError("adjustment_factor_token exceeds the 64-character safety limit")

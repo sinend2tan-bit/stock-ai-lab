@@ -245,6 +245,12 @@ def test_listed_info_normalizes_compact_date_before_transport():
         {"code": "日本語"},
         {"code": "%31%33%30A"},
         {"code": "\\x130A"},
+        {"code": "ABCD"},
+        {"code": "130B"},
+        {"code": "1B00"},
+        {"code": "130a"},
+        {"code": "7203A"},
+        {"code": "A130"},
         {"date": "2024-02-30"},
         {"date": "2024-W01-1"},
         {"code": "7203", "date": "２０２４-０１-０９"},
@@ -984,3 +990,11 @@ def test_fetch_all_pages_enforces_shared_v2_endpoint_contract_before_transport(p
     with pytest.raises(ValueError):
         make_client(transport).fetch_all_pages(path, params=params, data_key="data")
     assert transport.calls == []
+
+
+@pytest.mark.parametrize("code", ["7203", "72030", "130A", "186A", "1A00", "9A76", "9A7A"])
+def test_financial_summary_accepts_jpx_security_code_positions_before_transport(code):
+    transport = FakeTransport([page([])])
+    client = make_client(transport)
+    client.get_financial_summary(code=code)
+    assert transport.calls[0]["params"] == {"code": code}
