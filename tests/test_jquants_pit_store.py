@@ -933,3 +933,43 @@ def test_m_r1_normalization_preserves_originals_and_fingerprint():
     ).encode("utf-8")).hexdigest()
     assert item.request_fingerprint == expected_fingerprint
     assert item.raw_payload_sha256 == hashlib.sha256(b"{}").hexdigest()
+
+
+_M_R2_CANDIDATES = [
+    # Three-digit octal escapes span 000-777: \533 is U+015B, folding
+    # to "s", so this is "secret" once decoded (M-R2b).
+    "\\533ecret", "%5c533ecret",
+    # Digit escapes that are not valid three-digit octal fail closed.
+    "\\53ecret", "\\8ecret", "\\588ecret",
+    # Explicitly managed confusables (M-R2a).
+    "\u2020oken", "\u01a8ecret", "\u00a7ecret", "\u00a2redential",
+    "a\u00b5th", "\u043f\u0440\u0438vatekey", "\u0167oken",
+]
+
+
+@pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
+def test_m_r2_candidates_rejected_as_parameter_names(candidate):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        _mr1_snapshot({candidate: "ordinary"})
+
+
+@pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
+def test_m_r2_candidates_rejected_as_filter_values(candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _mr1_snapshot({"filter": f"{candidate}=ABC123"})
+
+
+@pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
+def test_m_r2_candidates_rejected_as_bare_values(candidate):
+    with pytest.raises(ValueError, match="credential-like"):
+        _mr1_snapshot({"filter": candidate})
+
+
+def test_m_r2_valid_octal_escape_decoding_to_non_marker_accepted():
+    # \400 is U+0100 (A with macron), so this decodes to a non-marker
+    # string; valid escapes are decoded and judged, not blanket-rejected.
+    # The stored value keeps its exact original text.
+    item = _mr1_snapshot({"filter": "\\400ecret"})
+    assert json.loads(item.request_params_json) == {"filter": "\\400ecret"}
+    item = _mr1_snapshot({"filter": "code\\7203"})
+    assert json.loads(item.request_params_json) == {"filter": "code\\7203"}

@@ -86,6 +86,13 @@ _CONFUSABLE_FOLD = str.maketrans({
     # epsilon/schwa/euro as e, sigma/small-capital-s/subscript-p as s.
     "\u03b5": "e", "\u03c3": "s", "\ua731": "s", "\u0259": "e",
     "\u209a": "s", "\u20ac": "e",
+    # Explicitly managed M-R2a confusables (no open-ended substitution):
+    # dagger/stroke-t as t, tone-two/section as s, cent as c, micro/mu as u,
+    # Cyrillic pe/i by sound (the "pri" sequence is handled in _fold_unicode
+    # because Cyrillic er is otherwise folded visually to p).
+    "\u2020": "t", "\u0167": "t", "\u01a8": "s", "\u00a7": "s",
+    "\u00a2": "c", "\u00b5": "u", "\u03bc": "u",
+    "\u043f": "p", "\u0438": "i", "\u041f": "P", "\u0418": "I",
 })
 
 
@@ -93,6 +100,13 @@ def _fold_unicode(value: str) -> str:
     """NFKC-fold fullwidth forms, map lookalikes, drop combining marks."""
     # Translate first: NFKC would fold e.g. subscript p to plain "p"
     # before its explicit confusable mapping to "s" could apply.
+    # Cyrillic transliteration of the "pri" prefix (e.g. in a privatekey
+    # lookalike): pe/er/i by sound, before the visual er->p fold applies.
+    value = (
+        value.replace("\u043f\u0440\u0438", "pri")
+        .replace("\u041f\u0420\u0418", "PRI")
+        .replace("\u041f\u0440\u0438", "Pri")
+    )
     folded = unicodedata.normalize(
         "NFKC", value.translate(_CONFUSABLE_FOLD)
     ).translate(_CONFUSABLE_FOLD)
@@ -102,9 +116,13 @@ def _fold_unicode(value: str) -> str:
     )
 
 
+# Python-style three-digit octal escapes span 000-777 (e.g. \\533 is
+# U+015B, which folds to "s"); limiting them to 000-377 would leave
+# \\533ecret undecoded and undetected.  Digit escapes that are not a
+# valid three-digit octal form are malformed and fail closed below.
 _ESCAPE_RE = re.compile(
     r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}"
-    r"|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{2}))"
+    r"|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-7]{3}))"
 )
 # Escape-like sequences that cannot be interpreted unambiguously.  These
 # fail closed (see _decode_one_layer) rather than passing a possible marker.
@@ -112,7 +130,10 @@ _MALFORMED_ESCAPE_RE = re.compile(
     r"\\(?:U(?![0-9a-fA-F]{8}(?![0-9a-fA-F]))"
     r"|u\{(?![0-9a-fA-F]{1,6}\})"
     r"|u(?![0-9a-fA-F]{4}|\{)"
-    r"|x(?![0-9a-fA-F]{2}))"
+    r"|x(?![0-9a-fA-F]{2})"
+    # A backslash-digit sequence that is not a three-digit octal escape
+    # (e.g. \\53, \\8, \\588) cannot be interpreted unambiguously.
+    r"|[0-9](?![0-7]{2}))"
 )
 
 
