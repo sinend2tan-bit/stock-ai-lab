@@ -778,3 +778,60 @@ def test_request_parameter_values_accept_benign_digit_containing_metadata(value)
         raw_payload=b"{}", parser_version="p1",
     )
     assert json.loads(item.request_params_json) == {"filter": value}
+
+
+@pytest.mark.parametrize("key", [
+    "p@ssword", "$ecret", "@uth", "ap!key", "credentia1",
+    "si6nature", "si9nature", "passphrase", "passcode",
+])
+def test_snapshot_rejects_symbol_and_ambiguous_leet_parameter_names(key):
+    with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("value", [
+    "p@ssword=ABC123", "$ecret=ABC123", "@uth=ABC123", "ap!key=ABC123",
+    "credentia1=ABC123", "si6nature=ABC123", "si9nature=ABC123",
+    "passphrase=ABC123", "passcode=ABC123",
+])
+def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value):
+    with pytest.raises(ValueError, match="credential-like"):
+        create_retrieval_snapshot(
+            snapshot_id="s0", request_id="b1", source="J-Quants",
+            api_version="v2", endpoint="/bars", request_params={"filter": value},
+            page_index=0, cursor_in=None, cursor_out=None,
+            retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+            raw_payload=b"{}", parser_version="p1",
+        )
+
+
+@pytest.mark.parametrize("key", ["signal1", "field6", "authorName9", "pageSize50"])
+def test_snapshot_accepts_benign_names_after_symbol_leet_fold(key):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={key: "ordinary"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {key: "ordinary"}
+
+
+@pytest.mark.parametrize("value", [
+    "price=$100", "stock_code=7203", "authorName=Alice9", "token_count=42",
+])
+def test_request_parameter_values_accept_benign_after_symbol_leet_fold(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}

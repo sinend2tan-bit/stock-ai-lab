@@ -25,6 +25,7 @@ _SECRET_KEYS = {
 _SECRET_KEY_PARTS = (
     "apikey", "authorization", "token", "password", "passwd", "credential",
     "cookie", "session", "privatekey", "accesskey", "authcode", "authkey",
+    "passphrase", "passcode",
     "signature", "bearer", "basic", "pwd",
 )
 _SECRET_VALUE_PATTERNS = (
@@ -50,9 +51,18 @@ _SECRET_VALUE_NORMALIZED_PATTERNS = (
 )
 
 
-# Common ASCII digit substitutions used in credential-like identifiers.
+# Common ASCII leetspeak substitutions used in credential-like identifiers.
 # Applied only to the classifier's normalized copy, never to source values.
-_LEET_FOLD = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b"})
+# "1" is ambiguous (i/l), so classifiers also check the _LEET_FOLD_ONE_AS_L
+# variant; e.g. pr1vate (1=i) and credentia1 (1=l) are both detected.
+_LEET_FOLD = str.maketrans({
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "g",
+    "7": "t", "8": "b", "9": "g", "@": "a", "$": "s", "!": "i",
+})
+_LEET_FOLD_ONE_AS_L = str.maketrans({
+    "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "6": "g",
+    "7": "t", "8": "b", "9": "g", "@": "a", "$": "s", "!": "i",
+})
 
 
 # Cyrillic/Greek lookalikes that render like ASCII letters in marker names.
@@ -93,7 +103,7 @@ def _decode_one_layer(value: str) -> str:
     return _fold_unicode(unquote(html.unescape(unescaped)))
 
 
-def _normalize_credential_text(value: str) -> str:
+def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:
     """Decode bounded encoding layers, split identifier boundaries, and normalize.
 
     Percent-encoding, HTML entities (&#115; / &#x73;) and literal
@@ -112,12 +122,21 @@ def _normalize_credential_text(value: str) -> str:
             decoded = f"{decoded}_credential"
     # Classify a separate normalized copy with a bounded set of common
     # leetspeak substitutions. Retained source keys/values are never rewritten.
-    decoded = decoded.translate(_LEET_FOLD)
+    decoded = decoded.translate(_LEET_FOLD_ONE_AS_L if one_as_l else _LEET_FOLD)
     # Preserve word boundaries before casefold erases the uppercase signal.
     decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)
     decoded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", decoded)
     decoded = re.sub(r"(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])", "_", decoded)
     return re.sub(r"[^a-z0-9]+", "_", decoded.casefold()).strip("_")
+
+
+def _normalized_credential_variants(value: str) -> tuple[str, ...]:
+    """Primary normalized form plus the 1-as-l variant when it differs."""
+    primary = _normalize_credential_text(value)
+    alternate = _normalize_credential_text(value, one_as_l=True)
+    if alternate == primary:
+        return (primary,)
+    return (primary, alternate)
 
 
 def _has_auth_marker(compact: str) -> bool:
@@ -163,28 +182,32 @@ def _contains_credential_marker(value: str) -> bool:
         return False
     if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
         return True
-    normalized_text = _normalize_credential_text(value)
-    normalized = f"_{normalized_text}_"
-    if any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS):
-        return True
-    # Keep value-side detection consistent with parameter names for
-    # concatenated forms such as "xauthvalue=..." / "tokenvalue=..." that
-    # have no separator or camel-case boundary to anchor on.
-    return _has_compact_credential_marker(normalized_text.replace("_", ""))
+    for normalized_text in _normalized_credential_variants(value):
+        normalized = f"_{normalized_text}_"
+        if any(pattern.search(normalized) for pattern in _SECRET_VALUE_NORMALIZED_PATTERNS):
+            return True
+        # Keep value-side detection consistent with parameter names for
+        # concatenated forms such as "xauthvalue=..." / "tokenvalue=..." that
+        # have no separator or camel-case boundary to anchor on.
+        if _has_compact_credential_marker(normalized_text.replace("_", "")):
+            return True
+    return False
 
 
 def _is_secret_parameter_name(name: str) -> bool:
-    normalized = _normalize_credential_text(name)
-    # These are ordinary metadata names, not credential labels.
-    if normalized in {"secretary", "token_count", "authentic_value"}:
-        return False
-    if normalized in _SECRET_KEYS:
-        return True
-    tokens = normalized.split("_")
-    if any(token in {"auth", "secret"} for token in tokens):
-        return True
-    compact = normalized.replace("_", "")
-    return _has_compact_credential_marker(compact)
+    for normalized in _normalized_credential_variants(name):
+        # These are ordinary metadata names, not credential labels.
+        if normalized in {"secretary", "token_count", "authentic_value"}:
+            continue
+        if normalized in _SECRET_KEYS:
+            return True
+        tokens = normalized.split("_")
+        if any(token in {"auth", "secret"} for token in tokens):
+            return True
+        compact = normalized.replace("_", "")
+        if _has_compact_credential_marker(compact):
+            return True
+    return False
 
 
 def _text(value: Any, field: str) -> str:
