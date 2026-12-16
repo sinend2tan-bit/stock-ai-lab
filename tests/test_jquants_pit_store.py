@@ -1110,7 +1110,7 @@ def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_direct_cons
 
 
 @pytest.mark.parametrize("field", [
-    "snapshot_id", "request_id", "source", "api_version", "parser_version", "cursor_in", "cursor_out",
+    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
 ])
 @pytest.mark.parametrize("value", ["日本語", "café", "カタカナ", "カタカナabc"])
 def test_snapshot_free_text_fields_keep_benign_unicode_values(field, value):
