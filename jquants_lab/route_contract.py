@@ -46,7 +46,7 @@ def _validate_date(value: Any, field: str) -> None:
 
 
 _SECURITY_CODE_RE = re.compile(
-    r"[0-9][0-9ACDFGHJKLMNPRSTUWXY][0-9][0-9ACDFGHJKLMNPRSTUWXY](?:[0-9])?"
+    r"[0-9][0-9ACDFGHJKLMNPRSTUWXY][0-9][0-9ACDFGHJKLMNPRSTUWXY](?:[0-9ACDFGHJKLMNPRSTUWXY])?"
 )
 
 

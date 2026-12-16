@@ -1181,19 +1181,19 @@ def test_m_r5_keeps_approved_unicode_mixed_with_ascii_across_separators(value):
 
 
 # M-R4a: align client, PIT snapshot, and EventObservation to JPX code positions.
-@pytest.mark.parametrize("code", ["7203", "72030", "130A", "186A", "1A00", "9A76", "9A7A", "72035"])
+@pytest.mark.parametrize("code", ["7203", "72030", "7203A", "130A", "186A", "1A00", "9A76", "9A7A", "72035"])
 def test_m_r4a_shared_jpx_security_code_grammar_accepts_documented_positions(code):
     item = _contract_snapshot(params={"code": code})
     assert json.loads(item.request_params_json) == {"code": code}
 
 
-@pytest.mark.parametrize("code", ["ABCD", "130B", "1B00", "1E00", "1I00", "1O00", "1Q00", "1V00", "1Z00", "130a", "7203A", "A130"])
+@pytest.mark.parametrize("code", ["ABCD", "130B", "1B00", "1E00", "1I00", "1O00", "1Q00", "1V00", "1Z00", "130a", "7203B", "A130"])
 def test_m_r4a_shared_jpx_security_code_grammar_rejects_invalid_positions(code):
     with pytest.raises(ValueError, match="code"):
         _contract_snapshot(params={"code": code})
 
 
-@pytest.mark.parametrize("code", ["7203", "72030", "130A", "186A", "1A00", "9A76", "9A7A"])
+@pytest.mark.parametrize("code", ["7203", "72030", "7203A", "130A", "186A", "1A00", "9A76", "9A7A"])
 def test_m_r4a_event_observation_uses_shared_jpx_security_code_grammar(code):
     item = _contract_snapshot()
     observation = create_event_observation(
@@ -1204,7 +1204,7 @@ def test_m_r4a_event_observation_uses_shared_jpx_security_code_grammar(code):
     assert observation.code == code
 
 
-@pytest.mark.parametrize("code", ["ABCD", "130B", "1B00", "130a", "7203A", "A130"])
+@pytest.mark.parametrize("code", ["ABCD", "130B", "1B00", "130a", "7203B", "A130"])
 def test_m_r4a_event_observation_rejects_invalid_jpx_security_code_positions(code):
     item = _contract_snapshot()
     with pytest.raises(ValueError, match="code"):
