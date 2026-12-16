@@ -34,6 +34,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import date as _date
 from typing import Any, Callable, Mapping, Optional, Sequence
+from .route_contract import validate_endpoint_request
 
 API_KEY_ENV_VAR = "JQUANTS_API_KEY"
 BASE_URL_ENV_VAR = "JQUANTS_BASE_URL"
@@ -558,7 +559,7 @@ class JQuantsClient:
             or path.startswith("//")
             or any(
                 char in path
-                for char in ("?", "#", "\\", " ", "\t", "\r", "\n")
+                for char in ("?", "#", "%", "\\", " ", "\t", "\r", "\n")
             )
             or any(ord(char) < 0x20 or ord(char) == 0x7F for char in path)
         ):
@@ -613,6 +614,11 @@ class JQuantsClient:
         """pagination_key をたどって全ページ取得し、重複を除いて返す。"""
         path = self._validate_request_path(path)
         current_params = self._validate_request_params(params)
+        # Known J-Quants V2 endpoints share the exact query grammar with PIT.
+        # Non-V2 synthetic/custom paths remain available to this generic helper.
+        validate_endpoint_request(
+            "J-Quants", "v2", path, current_params, allow_unregistered=True
+        )
         if data_key is not None and (
             not isinstance(data_key, str)
             or not data_key

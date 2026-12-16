@@ -938,3 +938,37 @@ def test_financial_summary_requires_code_or_date_before_transport():
     with pytest.raises(ValueError, match="either code or date"):
         client.get_financial_summary()
     assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/v2%2Fequities/bars/daily",
+        "/v2/equities%2Fbars/daily",
+        "/v2/equities/bars/daily%3Fdate=2024-01-09",
+        "/v2/equities/bars/daily%252Fextra",
+    ],
+)
+def test_fetch_all_pages_rejects_percent_encoded_paths_before_transport(bad_path):
+    transport = FakeTransport([page([])])
+    with pytest.raises(ValueError):
+        make_client(transport).fetch_all_pages(bad_path, data_key="data")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/v2/unknown", {}),
+        ("/v2/equities/bars/daily", {"date": "2024-01-09", "from": "2024-01-01", "to": "2024-01-31"}),
+        ("/v2/equities/bars/daily", {"date": "2024-01-09", "unexpected": "x"}),
+        ("/v2/markets/calendar", {"from": "2024-01-01"}),
+        ("/v2/equities/master", {"code": "7203"}),
+        ("/v2/fins/summary", {}),
+    ],
+)
+def test_fetch_all_pages_enforces_shared_v2_endpoint_contract_before_transport(path, params):
+    transport = FakeTransport([page([])])
+    with pytest.raises(ValueError):
+        make_client(transport).fetch_all_pages(path, params=params, data_key="data")
+    assert transport.calls == []
