@@ -1091,7 +1091,7 @@ def test_m_r3_confusables_rejected_from_request_parameter_values(candidate):
 
 
 @pytest.mark.parametrize("field", [
-    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+    "snapshot_id", "request_id", "source", "api_version", "parser_version", "cursor_in", "cursor_out",
 ])
 @pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
 def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_factory(field, candidate):
@@ -1100,7 +1100,7 @@ def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_factory(fie
 
 
 @pytest.mark.parametrize("field", [
-    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+    "snapshot_id", "request_id", "source", "api_version", "parser_version", "cursor_in", "cursor_out",
 ])
 @pytest.mark.parametrize("candidate", _M_R3_FREE_TEXT_CONFUSABLES)
 def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_direct_constructor(field, candidate):
@@ -1110,12 +1110,21 @@ def test_m_r3_confusables_rejected_from_snapshot_free_text_fields_in_direct_cons
 
 
 @pytest.mark.parametrize("field", [
-    "snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out",
+    "snapshot_id", "request_id", "source", "api_version", "parser_version", "cursor_in", "cursor_out",
 ])
-@pytest.mark.parametrize("value", ["日本語", "café", "ｶﾀｶﾅ"])
+@pytest.mark.parametrize("value", ["日本語", "café", "カタカナ", "カタカナabc"])
 def test_snapshot_free_text_fields_keep_benign_unicode_values(field, value):
     item = _contract_snapshot(**{field: value})
     assert getattr(item, field) == value
+
+
+@pytest.mark.parametrize("field", [
+    "snapshot_id", "request_id", "source", "api_version", "parser_version",
+    "cursor_in", "cursor_out",
+])
+def test_snapshot_free_text_fields_reject_fullwidth_latin_mixed_with_ascii(field):
+    with pytest.raises(ValueError, match="credential-like"):
+        _contract_snapshot(**{field: "ｔoken"})
 
 
 def test_snapshot_fingerprint_includes_exact_endpoint_and_canonical_parameters():
