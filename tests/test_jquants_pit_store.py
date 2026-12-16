@@ -1166,6 +1166,18 @@ def test_m_r1_normalization_preserves_originals_and_fingerprint():
     assert canonical == expected
 
 
+_M_R2_CANDIDATES = [
+    # Three-digit octal escapes span 000-777: \\533 is U+015B, folding
+    # to "s", so this is "secret" once decoded (M-R2b).
+    "\\\\533ecret", "%5c533ecret",
+    # Digit escapes that are not valid three-digit octal fail closed.
+    "\\\\53ecret", "\\\\8ecret", "\\\\588ecret",
+    # Explicitly managed confusables (M-R2a).
+    "\\u2020oken", "\\u01a8ecret", "\\u00a7ecret", "\\u00a2redential",
+    "a\\u00b5th", "\\u043f\\u0440\\u0438vatekey", "\\u0167oken",
+]
+
+
 @pytest.mark.parametrize("candidate", _M_R2_CANDIDATES)
 def test_m_r2_candidates_rejected_as_parameter_names(candidate):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
