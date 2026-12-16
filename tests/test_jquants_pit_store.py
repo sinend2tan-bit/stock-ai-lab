@@ -41,21 +41,15 @@ def test_snapshot_hashes_exact_raw_bytes_and_canonicalizes_request():
     {"passwd": "ordinary"},
     {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
 ])
-@pytest.mark.parametrize("params", [
-    {"api_key": "secret"}, {"Authorization": "Bearer secret"},
-    {"passwd": "ordinary"},
-    {"nested": {"unsafe": "value"}}, {"bad": float("nan")},
-])
 def test_snapshot_rejects_secrets_and_non_scalar_request_params(params):
     with pytest.raises(ValueError):
-        _params_snapshot(
+        create_retrieval_snapshot(
             snapshot_id="s0", request_id="b1", source="J-Quants",
             api_version="v2", endpoint="/bars", request_params=params,
             page_index=0, cursor_in=None, cursor_out=None,
             retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
             raw_payload=b"{}", parser_version="p1",
         )
-
 
 
 def test_snapshot_preserves_non_secret_filter_parameter_value():
@@ -124,7 +118,12 @@ def test_snapshot_rejects_credential_material_in_benign_request_parameter_values
 
 
 @pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
+def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
+    with pytest.raises(ValueError, match="UTC"):
+        snapshot("s0", 0, None, None, b"{}", timestamp)
 
+
+@pytest.mark.parametrize("timestamp", ["2024-01-02T00:00:00", "2024-01-02T09:00:00+09:00"])
 def test_snapshot_rejects_naive_or_non_utc_timestamps(timestamp):
     with pytest.raises(ValueError, match="UTC"):
         snapshot("s0", 0, None, None, b"{}", timestamp)
@@ -355,15 +354,6 @@ def test_snapshot_chain_rejects_retrieval_time_reversal():
         "bearer", "pwd", "auth%5Fvalue",
     ],
 )
-@pytest.mark.parametrize(
-    "key",
-    [
-        "cookie", "session_id", "private_key", "accessKey", "authCode",
-        "credential_id", "signature", "api-key", "access_key", "auth_code",
-        "private-key", "my_auth", "auth_value", "user_auth", "xauth",
-        "bearer", "pwd", "auth%5Fvalue",
-    ],
-)
 def test_snapshot_rejects_credential_bearing_parameter_names(key):
     with pytest.raises(ValueError, match="credential-like material|credentials or secrets"):
         _params_snapshot(
@@ -376,7 +366,6 @@ def test_snapshot_rejects_credential_bearing_parameter_names(key):
 
 
 @pytest.mark.parametrize("key", ["author_name", "author_id", "secretary", "token_count"])
-
 def test_snapshot_accepts_non_secret_parameter_names(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -390,6 +379,19 @@ def test_snapshot_accepts_non_secret_parameter_names(key):
 
 
 
+@pytest.mark.parametrize("key", ["author_name", "author_id", "secretary", "token_count"])
+def test_snapshot_accepts_non_secret_parameter_names(key):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={key: "example"},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {key: "example"}
+
+
+
 def test_direct_snapshot_constructor_normalizes_deep_json_recursion():
     from dataclasses import replace
 
@@ -399,14 +401,6 @@ def test_direct_snapshot_constructor_normalizes_deep_json_recursion():
         replace(item, request_params_json=deeply_nested)
 
 
-@pytest.mark.parametrize("endpoint", [
-    "/bars/%3Ftoken%3Dsecret",
-    "/bars/%23fragment",
-    "/bars/%3fquery",
-    "/bars/%253Ftoken%253Dsecret",
-    "/bars/%2523fragment",
-    "/bars/%2Fencoded-segment",
-])
 @pytest.mark.parametrize("endpoint", [
     "/bars/%3Ftoken%3Dsecret",
     "/bars/%23fragment",
@@ -434,14 +428,6 @@ def test_snapshot_factory_rejects_percent_encoded_endpoint_paths(endpoint):
     "/bars/%2523fragment",
     "/bars/%2Fencoded-segment",
 ])
-@pytest.mark.parametrize("endpoint", [
-    "/bars/%3Ftoken%3Dsecret",
-    "/bars/%23fragment",
-    "/bars/%3fquery",
-    "/bars/%253Ftoken%253Dsecret",
-    "/bars/%2523fragment",
-    "/bars/%2Fencoded-segment",
-])
 def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endpoint):
     from dataclasses import replace
 
@@ -450,31 +436,6 @@ def test_direct_snapshot_constructor_rejects_percent_encoded_endpoint_paths(endp
         replace(item, endpoint=endpoint)
 
 
-@pytest.mark.parametrize("value", [
-    "auth_code=credential-value",
-    "auth_key=credential-value",
-    "custom_token=credential-value",
-    "passwd=credential-value",
-    "prefix_auth_code=credential-value",
-    "xcustom_token=credential-value",
-    "secret_key=credential-value",
-    "password_hash=credential-value",
-    "api_key_id=credential-value",
-    "auth_code_value=credential-value",
-    "prefix_secret_key=credential-value",
-    "xpassword_hash=credential-value",
-    "SECRET_KEY=credential-value",
-    "api-key-id=credential-value",
-    "secret%5Fkey%3Dcredential-value",
-    '"secret_key":"credential-value"',
-    "secret.key=credential-value",
-    "secret__key=credential-value",
-    "bearer:credential-value",
-    "pwd:credential-value",
-    "auth code=credential-value",
-    "secret%255Fkey%253Dcredential-value",
-    "secret_key=",
-])
 @pytest.mark.parametrize("value", [
     "auth_code=credential-value",
     "auth_key=credential-value",
@@ -681,7 +642,6 @@ def test_request_parameter_values_reject_camel_case_credential_markers(value):
 
 
 @pytest.mark.parametrize("value", ["token_count=42", "tokenCount=42"])
-
 def test_request_parameter_values_allow_numeric_token_count_only(value):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -692,6 +652,18 @@ def test_request_parameter_values_allow_numeric_token_count_only(value):
     )
     assert json.loads(item.request_params_json) == {"filter": value}
 
+
+
+@pytest.mark.parametrize("value", ["token_count=42", "tokenCount=42"])
+def test_request_parameter_values_allow_numeric_token_count_only(value):
+    item = create_retrieval_snapshot(
+        snapshot_id="s0", request_id="b1", source="J-Quants",
+        api_version="v2", endpoint="/bars", request_params={"filter": value},
+        page_index=0, cursor_in=None, cursor_out=None,
+        retrieved_at_utc="2024-01-02T00:00:00Z", http_status=200,
+        raw_payload=b"{}", parser_version="p1",
+    )
+    assert json.loads(item.request_params_json) == {"filter": value}
 
 
 def test_request_parameter_values_reject_non_numeric_token_count():
@@ -908,7 +880,6 @@ def test_request_parameter_values_reject_html_entity_and_escape_markers(value):
 
 
 @pytest.mark.parametrize("key", ["&#115;ecretary_name", "\\u0061uthor_name"])
-
 def test_snapshot_accepts_encoded_benign_names(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -1047,7 +1018,6 @@ def test_request_parameter_values_reject_symbol_and_ambiguous_leet_markers(value
 
 
 @pytest.mark.parametrize("key", ["signal1", "field6", "authorName9", "pageSize50"])
-
 def test_snapshot_accepts_benign_names_after_symbol_leet_fold(key):
     item = _params_snapshot(
         snapshot_id="s0", request_id="b1", source="J-Quants",
@@ -1124,13 +1094,6 @@ def test_m_r1_benign_parameter_names_accepted_and_preserved(key):
     assert json.loads(item.request_params_json) == {key: "ordinary"}
 
 
-@pytest.mark.parametrize("value", [
-    "token_count=42", "authorName=Alice9", "stock_code=7203",
-    "price=$100", "author_name=Alice", "signal1=ordinary",
-    "pageSize50=ordinary", "stock7203=ordinary",
-    "basicInfo=ordinary", "sessionCount=42", "cookieCount=42",
-    "signatureCount=42", "tokenized=ordinary", "pr1vate=ordinary",
-])
 @pytest.mark.parametrize("value", [
     "token_count=42", "authorName=Alice9", "stock_code=7203",
     "price=$100", "author_name=Alice", "signal1=ordinary",
