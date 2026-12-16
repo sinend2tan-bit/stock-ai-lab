@@ -1071,9 +1071,17 @@ def test_snapshot_factory_still_rejects_secret_parameters_before_contract_accept
 
 
 _M_R3_FREE_TEXT_CONFUSABLES = [
-    "\\u2021oken", "\\u01acoken", "\\u0166oken", "\\ua786oken",
-    "\\u01a7ecret", "\\u0282ecret", "\\u0283ecret",
-    "\\u00a9redential", "\\u0251uth", "\\U0001f170uth",
+    "‡oken",
+    "Ƭoken",
+    "Ŧoken",
+    "Ꞇoken",
+    "Ƨecret",
+    "ʂecret",
+    "ʃecret",
+    "©redential",
+    "ɑuth",
+    "🅰uth",
+
 ]
 
 
