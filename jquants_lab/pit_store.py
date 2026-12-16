@@ -215,28 +215,22 @@ def _is_allowed_mixed_unicode(char: str) -> bool:
 
 
 def _has_mixed_credential_script(value: str) -> bool:
-    """Reject unapproved non-ASCII lookalikes mixed into ASCII identifier runs."""
+    """Reject unapproved mixed-script material across the complete field.
+
+    ASCII punctuation is not a trust boundary: a confusable may be isolated
+    between separators (for example, "‡-oken" or "©-redential").  Evaluate
+    the whole decoded field so splitting an identifier cannot hide it.
+    Approved Japanese/CJK, combining marks, and decomposable Latin remain
+    permitted alongside ASCII text.
+    """
     decoded = _decode_credential_layers_preserving_unicode(value)
-    runs = []
-    current = []
-    for char in decoded:
-        if char.isascii() and not char.isalnum():
-            if current:
-                runs.append("".join(current))
-                current = []
-        else:
-            current.append(char)
-    if current:
-        runs.append("".join(current))
-    for run in runs:
-        if not any(char.isascii() and char.isalpha() for char in run):
-            continue
-        if any(
-            not char.isascii() and not _is_allowed_mixed_unicode(char)
-            for char in run
-        ):
-            return True
-    return False
+    has_ascii_alpha = any(char.isascii() and char.isalpha() for char in decoded)
+    if not has_ascii_alpha:
+        return False
+    return any(
+        not char.isascii() and not _is_allowed_mixed_unicode(char)
+        for char in decoded
+    )
 
 
 def _normalize_credential_text(value: str, *, one_as_l: bool = False) -> str:

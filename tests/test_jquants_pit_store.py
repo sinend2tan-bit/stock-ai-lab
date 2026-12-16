@@ -1134,3 +1134,47 @@ def test_snapshot_fingerprint_includes_exact_endpoint_and_canonical_parameters()
         ensure_ascii=False, separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
     assert item.request_fingerprint == expected
+
+
+# M-R5: punctuation must not split mixed-script checks into independent runs.
+_M_R5_SEPARATOR_CROSSING = [
+    "‡-oken", "‡_oken", "‡.oken", "©-redential", "‡-uth",
+]
+
+
+@pytest.mark.parametrize("candidate", _M_R5_SEPARATOR_CROSSING)
+@pytest.mark.parametrize(
+    "field", ["snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out"]
+)
+def test_m_r5_rejects_separator_crossing_confusables_in_snapshot_fields(candidate, field):
+    with pytest.raises(ValueError, match="credential-like"):
+        _contract_snapshot(**{field: candidate})
+
+
+@pytest.mark.parametrize("candidate", _M_R5_SEPARATOR_CROSSING)
+@pytest.mark.parametrize(
+    "field", ["snapshot_id", "request_id", "parser_version", "cursor_in", "cursor_out"]
+)
+def test_m_r5_rejects_separator_crossing_confusables_in_direct_constructor(candidate, field):
+    item = _contract_snapshot()
+    with pytest.raises(ValueError, match="credential-like"):
+        replace(item, **{field: candidate})
+
+
+@pytest.mark.parametrize("candidate", _M_R5_SEPARATOR_CROSSING)
+def test_m_r5_rejects_separator_crossing_confusables_in_event_evidence(candidate):
+    item = _contract_snapshot()
+    with pytest.raises(ValueError, match="credential-like"):
+        create_event_observation(
+            snapshot=item, record_ordinal=0, code="7203",
+            effective_date="2024-01-02", ex_rights_type="1",
+            adjustment_factor_token="1.0", availability_state="known",
+            source_available_at_utc="2024-01-02T00:00:00Z",
+            availability_evidence_ref=candidate,
+        )
+
+
+@pytest.mark.parametrize("value", ["café-description", "カタカナ-description", "日本語-filter"])
+def test_m_r5_keeps_approved_unicode_mixed_with_ascii_across_separators(value):
+    item = _contract_snapshot(snapshot_id=value)
+    assert item.snapshot_id == value
