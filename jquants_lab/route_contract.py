@@ -68,7 +68,7 @@ def validate_endpoint_request(
         return
     contract = _ENDPOINT_CONTRACTS.get((source, api_version, endpoint))
     if contract is None:
-        raise ValueError("unsupported J-Quants source, API version, or endpoint")
+        raise ValueError("unsupported PIT snapshot source, API version, or endpoint")
     if type(params) is not dict:
         raise ValueError("request_params must be a dictionary")
     if "cursor" in params:

@@ -17,7 +17,7 @@ import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 from urllib.parse import unquote
-from .route_contract import validate_endpoint_request
+from .route_contract import _ENDPOINT_CONTRACTS, validate_endpoint_request
 
 _SECRET_KEYS = {
     "api_key", "apikey", "authorization", "auth", "token", "access_token",
