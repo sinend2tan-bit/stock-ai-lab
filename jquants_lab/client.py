@@ -34,6 +34,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import date as _date
 from typing import Any, Callable, Mapping, Optional, Sequence
+from .route_contract import validate_endpoint_request, validate_security_code
 
 API_KEY_ENV_VAR = "JQUANTS_API_KEY"
 BASE_URL_ENV_VAR = "JQUANTS_BASE_URL"
@@ -558,7 +559,7 @@ class JQuantsClient:
             or path.startswith("//")
             or any(
                 char in path
-                for char in ("?", "#", "\\", " ", "\t", "\r", "\n")
+                for char in ("?", "#", "%", "\\", " ", "\t", "\r", "\n")
             )
             or any(ord(char) < 0x20 or ord(char) == 0x7F for char in path)
         ):
@@ -613,6 +614,11 @@ class JQuantsClient:
         """pagination_key をたどって全ページ取得し、重複を除いて返す。"""
         path = self._validate_request_path(path)
         current_params = self._validate_request_params(params)
+        # Known J-Quants V2 endpoints share the exact query grammar with PIT.
+        # Non-V2 synthetic/custom paths remain available to this generic helper.
+        validate_endpoint_request(
+            "J-Quants", "v2", path, current_params, allow_unregistered=True
+        )
         if data_key is not None and (
             not isinstance(data_key, str)
             or not data_key
@@ -645,14 +651,14 @@ class JQuantsClient:
             next_key = response.body.get("pagination_key")
             if next_key is None or next_key == "":
                 break
-            if isinstance(next_key, bool) or not isinstance(next_key, (str, int)):
+            if type(next_key) is not str:
                 raise PaginationError(
-                    f"pagination_key has unexpected type "
+                    f"pagination_key must be a string, got "
                     f"{type(next_key).__name__}: path={path}"
                 )
             if len(page_records) == 0:
                 anomalies.append("empty page returned with a pagination_key")
-            normalized_key = str(next_key)
+            normalized_key = next_key
             if normalized_key in seen_page_keys:
                 raise PaginationError(
                     f"pagination_key repeated (possible loop): path={path}"
@@ -701,9 +707,8 @@ class JQuantsClient:
 
     @staticmethod
     def _validate_code(code: str) -> str:
-        """銘柄コードを通信前に検証する（前後空白・空・非文字列を拒否）。"""
-        if not isinstance(code, str) or not code or code != code.strip():
-            raise ValueError("code must be a non-empty string without surrounding spaces")
+        """J-Quantsの銘柄コードを共有契約で通信前に検証する。"""
+        validate_security_code(code)
         return code
 
     def get_daily_bars(
@@ -793,6 +798,8 @@ class JQuantsClient:
         code/dateは通信前に検証し、dateは正規化する
         （不正値はtransportを呼ばずに拒否）。
         """
+        if code is None and date is None:
+            raise ValueError("either code or date must be supplied")
         params: dict[str, Any] = {}
         if code is not None:
             params["code"] = self._validate_code(code)

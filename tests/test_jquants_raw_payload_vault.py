@@ -21,6 +21,7 @@ def snapshot(
     snapshot_id="s0",
     payload=b'{"data":[1,2,3]}',
     endpoint="/v2/equities/bars/daily",
+    request_params=None,
     cursor_out=None,
 ):
     return create_retrieval_snapshot(
@@ -29,7 +30,10 @@ def snapshot(
         source="J-Quants",
         api_version="v2",
         endpoint=endpoint,
-        request_params={"from": "2024-01-01", "to": "2024-01-31"},
+        request_params=(
+            {"code": "7203", "from": "2024-01-01", "to": "2024-01-31"}
+            if request_params is None else request_params
+        ),
         page_index=0,
         cursor_in=None,
         cursor_out=cursor_out,
@@ -159,7 +163,8 @@ def test_vault_revalidates_mutated_snapshot_before_put_without_partial_storage()
     with pytest.raises(RawPayloadVaultError, match="revalidation"):
         vault.put(snap, raw)
 
-    assert vault._payloads == {}
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
     assert vault._snapshots == {}
     assert vault._total_bytes == 0
 
@@ -187,7 +192,7 @@ def test_vault_read_back_rejects_same_id_with_different_snapshot_metadata():
     different_identity = snapshot(
         snapshot_id=stored.snapshot_id,
         payload=raw,
-        endpoint="/v2/equities/bars/daily/revised",
+        request_params={"code": "1332", "date": "2024-01-02"},
     )
     vault = InMemoryRawPayloadVault()
     vault.put(stored, raw)
@@ -201,9 +206,9 @@ def test_vault_read_back_normalizes_missing_payload_map_entry():
     snap = snapshot(payload=raw)
     vault = InMemoryRawPayloadVault()
     vault.put(snap, raw)
-    del vault._payloads[snap.snapshot_id]
+    del vault._payload_refs[snap.snapshot_id]
 
-    with pytest.raises(RawPayloadVaultError, match="payload bytes are missing"):
+    with pytest.raises(RawPayloadVaultError, match="receipt is missing"):
         vault.read_back(snap)
 
 
@@ -221,9 +226,9 @@ def test_vault_read_back_revalidates_the_stored_bytes():
     snap = snapshot(payload=raw)
     vault = InMemoryRawPayloadVault()
     vault.put(snap, raw)
-    vault._payloads[snap.snapshot_id] = b'{"data":[9]}'
+    vault._payload_store._objects[vault._payload_refs[snap.snapshot_id].sha256] = b'{"data":[9]}'
 
-    with pytest.raises(RawPayloadVaultError, match="byte count|SHA-256"):
+    with pytest.raises(RawPayloadVaultError, match="byte count|byte length|SHA-256"):
         vault.read_back(snap)
 
 
@@ -359,7 +364,10 @@ def test_strict_as_of_from_vault_rejects_duplicate_record_observations():
 
 def test_parser_rejects_unapproved_provider_or_endpoint_schema():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
-    snap = snapshot(payload=raw, endpoint="/v2/fins/summary")
+    snap = snapshot(
+        payload=raw, endpoint="/v2/fins/summary",
+        request_params={"code": "7203"},
+    )
 
     with pytest.raises(RawPayloadVaultError, match="only supports"):
         derive_event_observation(snap, raw, record_ordinal=0)
@@ -429,7 +437,8 @@ def test_vault_bounds_zero_byte_snapshot_metadata():
     with pytest.raises(RawPayloadVaultError, match="snapshot capacity"):
         vault.put(third, b"")
     assert len(vault._snapshots) == 2
-    assert len(vault._payloads) == 2
+    assert len(vault._payload_refs) == 2
+    assert len(vault._payload_store._objects) == 1
     assert vault._total_bytes == 0
 
 
@@ -473,7 +482,8 @@ def test_vault_capacity_is_atomic_under_concurrent_zero_byte_puts():
 
     assert sum(outcomes) == 1
     assert len(vault._snapshots) == 1
-    assert len(vault._payloads) == 1
+    assert len(vault._payload_refs) == 1
+    assert len(vault._payload_store._objects) == 1
     assert vault._total_bytes == 0
 
 
@@ -589,3 +599,271 @@ def test_parser_rejects_credential_like_availability_evidence_reference():
             source_available_at_utc="2024-01-01T00:00:00Z",
             availability_evidence_ref="https://example.invalid/proof?token=secret",
         )
+
+
+def test_vault_normalizes_excessive_snapshot_metadata_nesting_without_partial_storage():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    # Simulate an object mutated after construction; replace() re-runs the
+    # RetrievalSnapshot validator, whose JSON decoder can raise RecursionError.
+    object.__setattr__(
+        snap,
+        "request_params_json",
+        "[" * 10000 + "0" + "]" * 10000,
+    )
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="metadata failed revalidation"):
+        vault.put(snap, raw)
+
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
+    assert vault._snapshots == {}
+    assert vault._total_bytes == 0
+
+
+def test_vault_uses_store_issued_non_transferable_payload_receipt():
+    from jquants_lab.raw_payload_store import RawPayloadRef, InMemoryRawPayloadStore, ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    store = InMemoryRawPayloadStore(
+        supported_parsers=frozenset({identity}),
+        max_payload_bytes=1024,
+        max_total_bytes=2048,
+    )
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault(payload_store=store, parser_identity=identity)
+
+    vault.put(snap, raw)
+
+    receipt = vault._payload_refs[snap.snapshot_id]
+    assert type(receipt) is RawPayloadRef
+    assert store.read(receipt) == raw
+    assert vault.read_back(snap) == raw
+
+
+def test_vault_readback_fails_closed_after_underlying_receipt_is_revoked():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    receipt = vault._payload_refs[snap.snapshot_id]
+
+    assert vault._payload_store.purge(receipt) is True
+    with pytest.raises(RawPayloadVaultError, match="receipt failed verification"):
+        vault.read_back(snap)
+
+
+def test_identical_payload_snapshots_share_content_receipt_and_purge_is_global():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    first = snapshot(snapshot_id="shared-content-1", payload=raw)
+    second = snapshot(snapshot_id="shared-content-2", payload=raw)
+    vault = InMemoryRawPayloadVault()
+
+    vault.put(first, raw)
+    vault.put(second, raw)
+
+    first_ref = vault._payload_refs[first.snapshot_id]
+    second_ref = vault._payload_refs[second.snapshot_id]
+    assert first_ref._receipt_token is second_ref._receipt_token
+    assert len(vault._payload_store._objects) == 1
+    assert vault.read_back(first) == raw
+    assert vault.read_back(second) == raw
+
+    # Store purge is content-address scoped: it revokes every snapshot receipt
+    # for the same bytes, not one snapshot ID in isolation.
+    assert vault._payload_store.purge(first_ref) is True
+    for snap in (first, second):
+        with pytest.raises(RawPayloadVaultError, match="receipt failed verification"):
+            vault.read_back(snap)
+
+
+def test_injected_store_capacity_failure_leaves_vault_metadata_unchanged():
+    from jquants_lab.raw_payload_store import InMemoryRawPayloadStore, ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    raw = b'{"data":[]}'
+    external_store = InMemoryRawPayloadStore(
+        supported_parsers=frozenset({identity}),
+        max_payload_bytes=1,
+        max_total_bytes=1,
+    )
+    vault = InMemoryRawPayloadVault(
+        payload_store=external_store,
+        parser_identity=identity,
+        max_payload_bytes=1024,
+        max_total_bytes=1024,
+    )
+    snap = snapshot(snapshot_id="external-store-full", payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="custody store rejected bytes"):
+        vault.put(snap, raw)
+
+    assert vault._snapshots == {}
+    assert vault._payload_refs == {}
+    assert vault._total_bytes == 0
+    assert external_store._objects == {}
+    assert external_store._receipts == {}
+
+
+def test_vault_detaches_caller_owned_parser_identity_at_construction():
+    from jquants_lab.raw_payload_store import ParserIdentity
+
+    identity = ParserIdentity(
+        parser_name="test-pit-parser",
+        schema_version="1",
+        build_sha256=hashlib.sha256(b"test-parser-build").hexdigest(),
+    )
+    vault = InMemoryRawPayloadVault(parser_identity=identity)
+    raw = b'{"data":[]}'
+    snap = snapshot(snapshot_id="parser-identity-detach", payload=raw)
+
+    # frozen=True does not prevent deliberate mutation through object.__setattr__.
+    object.__setattr__(identity, "parser_name", "mutated-parser")
+
+    vault.put(snap, raw)
+
+    assert vault._parser_identity.parser_name == "test-pit-parser"
+    assert vault.read_back(snap) == raw
+
+
+def _evil_string(calls, value):
+    class EvilString(str):
+        def __eq__(self, other):
+            calls.append("eq")
+            return True
+
+        def __hash__(self):
+            calls.append("hash")
+            return 1
+
+    return EvilString(value)
+
+
+def test_snapshot_rejects_request_params_json_string_subclass_before_eq_hash():
+    snap = snapshot(payload=b'{"data":[]}')
+    calls = []
+    forged = _evil_string(calls, snap.request_params_json)
+
+    with pytest.raises(ValueError, match="request_params_json must be an exact string"):
+        replace(snap, request_params_json=forged)
+
+    assert calls == []
+
+
+def test_vault_put_revalidates_mutated_request_params_json_before_storage():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        vault.put(snap, raw)
+
+    assert calls == []
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
+    assert vault._snapshots == {}
+    assert vault._total_bytes == 0
+
+
+def test_vault_read_back_revalidates_mutated_request_params_json_before_comparison():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        vault.read_back(snap)
+
+    assert calls == []
+
+
+def test_strict_as_of_from_vault_revalidates_request_params_json_without_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        strict_as_of_observations_from_vault(
+            [observation], [snap], vault,
+            as_of_utc="2024-02-01T00:00:00Z", as_of_date="2024-02-01",
+        )
+
+    assert calls == []
+
+
+def test_derive_revalidates_mutated_snapshot_without_running_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    calls = []
+    object.__setattr__(snap, "source", _evil_string(calls, "J-Quants"))
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        derive_event_observation(snap, raw, record_ordinal=0)
+    assert calls == []
+
+
+def test_verify_revalidates_mutated_observation_without_running_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+    calls = []
+    object.__setattr__(observation, "code", _evil_string(calls, "7203"))
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        verify_event_observation_payload_binding(observation, snap, raw)
+    assert calls == []
+
+
+def test_strict_as_of_from_vault_revalidates_ids_without_caller_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+
+    for mutate_snapshot, mutate_observation in ((True, False), (False, True)):
+        calls = []
+        snap_arg = snapshot(payload=raw)
+        obs_arg = derive_event_observation(snap_arg, raw, record_ordinal=0)
+        if mutate_snapshot:
+            object.__setattr__(snap_arg, "snapshot_id", _evil_string(calls, "s0"))
+        if mutate_observation:
+            object.__setattr__(obs_arg, "snapshot_id", _evil_string(calls, "s0"))
+        with pytest.raises(RawPayloadVaultError, match="revalidation"):
+            strict_as_of_observations_from_vault(
+                [obs_arg], [snap_arg], vault,
+                as_of_utc="2024-02-01T00:00:00Z", as_of_date="2024-02-01",
+            )
+        assert calls == []
+
+
+def test_parser_rejects_invalid_utf8_payload():
+    raw = b'{"data":[],"note":"\xff"}'
+    snap = snapshot(payload=raw)
+
+    with pytest.raises(RawPayloadVaultError, match="valid UTF-8 JSON"):
+        derive_event_observation(snap, raw, record_ordinal=0)

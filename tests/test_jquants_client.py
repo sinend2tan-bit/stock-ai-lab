@@ -241,6 +241,16 @@ def test_listed_info_normalizes_compact_date_before_transport():
         {"code": " 7203 "},
         {"code": ""},
         {"code": 7203},
+        {"code": "130a"},
+        {"code": "日本語"},
+        {"code": "%31%33%30A"},
+        {"code": "\\x130A"},
+        {"code": "ABCD"},
+        {"code": "130B"},
+        {"code": "1B00"},
+        {"code": "130a"},
+        {"code": "7203B"},
+        {"code": "A130"},
         {"date": "2024-02-30"},
         {"date": "2024-W01-1"},
         {"code": "7203", "date": "２０２４-０１-０９"},
@@ -694,11 +704,13 @@ def test_auto_detected_data_field_rejects_non_object_records():
         _extract_records({"rows": [1, 2]}, None)
 
 
-def test_pagination_key_must_be_string_or_int():
-    transport = FakeTransport([page([], pagination_key=["a"])])
+@pytest.mark.parametrize("bad_key", [123, True, ["a"], {"key": "value"}])
+def test_pagination_key_must_be_a_string(bad_key):
+    transport = FakeTransport([page([], pagination_key=bad_key)])
     client = make_client(transport)
-    with pytest.raises(PaginationError):
+    with pytest.raises(PaginationError, match="must be a string"):
         client.get_daily_bars("2026-01-05")
+    assert len(transport.calls) == 1
 
 
 def test_config_rejects_non_string_api_key():
@@ -751,6 +763,14 @@ def test_daily_bars_supports_code_for_full_available_history():
     transport = FakeTransport([page([])])
     make_client(transport).get_daily_bars(code="130A")
     assert transport.calls[0]["params"] == {"code": "130A"}
+
+
+@pytest.mark.parametrize("code", ["130a", "日本語", "%31%33%30A", "\\x130A"])
+def test_daily_bars_rejects_noncanonical_security_code_before_transport(code):
+    transport = FakeTransport([])
+    with pytest.raises(ValueError):
+        make_client(transport).get_daily_bars(code=code)
+    assert transport.calls == []
 
 
 def test_daily_bars_rejects_invalid_query_combinations_before_transport():
@@ -928,3 +948,53 @@ def test_dedupe_treats_decimal_scale_variants_as_same_numeric_payload():
     unique, duplicates = dedupe_records(rows, ("Date", "Code"))
     assert duplicates == 1
     assert len(unique) == 1
+
+
+def test_financial_summary_requires_code_or_date_before_transport():
+    transport = FakeTransport([])
+    client = make_client(transport)
+    with pytest.raises(ValueError, match="either code or date"):
+        client.get_financial_summary()
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/v2%2Fequities/bars/daily",
+        "/v2/equities%2Fbars/daily",
+        "/v2/equities/bars/daily%3Fdate=2024-01-09",
+        "/v2/equities/bars/daily%252Fextra",
+    ],
+)
+def test_fetch_all_pages_rejects_percent_encoded_paths_before_transport(bad_path):
+    transport = FakeTransport([page([])])
+    with pytest.raises(ValueError):
+        make_client(transport).fetch_all_pages(bad_path, data_key="data")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/v2/unknown", {}),
+        ("/v2/equities/bars/daily", {"date": "2024-01-09", "from": "2024-01-01", "to": "2024-01-31"}),
+        ("/v2/equities/bars/daily", {"date": "2024-01-09", "unexpected": "x"}),
+        ("/v2/markets/calendar", {"from": "2024-01-01"}),
+        ("/v2/equities/master", {"code": "7203"}),
+        ("/v2/fins/summary", {}),
+    ],
+)
+def test_fetch_all_pages_enforces_shared_v2_endpoint_contract_before_transport(path, params):
+    transport = FakeTransport([page([])])
+    with pytest.raises(ValueError):
+        make_client(transport).fetch_all_pages(path, params=params, data_key="data")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("code", ["7203", "72030", "7203A", "130A", "186A", "1A00", "9A76", "9A7A"])
+def test_financial_summary_accepts_jpx_security_code_positions_before_transport(code):
+    transport = FakeTransport([page([])])
+    client = make_client(transport)
+    client.get_financial_summary(code=code)
+    assert transport.calls[0]["params"] == {"code": code}
