@@ -749,6 +749,72 @@ def _evil_string(calls, value):
     return EvilString(value)
 
 
+def test_snapshot_rejects_request_params_json_string_subclass_before_eq_hash():
+    snap = snapshot(payload=b'{"data":[]}')
+    calls = []
+    forged = _evil_string(calls, snap.request_params_json)
+
+    with pytest.raises(ValueError, match="request_params_json must be an exact string"):
+        replace(snap, request_params_json=forged)
+
+    assert calls == []
+
+
+def test_vault_put_revalidates_mutated_request_params_json_before_storage():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+    vault = InMemoryRawPayloadVault()
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        vault.put(snap, raw)
+
+    assert calls == []
+    assert vault._payload_refs == {}
+    assert vault._payload_store._objects == {}
+    assert vault._snapshots == {}
+    assert vault._total_bytes == 0
+
+
+def test_vault_read_back_revalidates_mutated_request_params_json_before_comparison():
+    raw = b'{"data":[]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        vault.read_back(snap)
+
+    assert calls == []
+
+
+def test_strict_as_of_from_vault_revalidates_request_params_json_without_eq_hash():
+    raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
+    snap = snapshot(payload=raw)
+    vault = InMemoryRawPayloadVault()
+    vault.put(snap, raw)
+    observation = derive_event_observation(snap, raw, record_ordinal=0)
+    calls = []
+    object.__setattr__(
+        snap, "request_params_json", _evil_string(calls, snap.request_params_json)
+    )
+
+    with pytest.raises(RawPayloadVaultError, match="revalidation"):
+        strict_as_of_observations_from_vault(
+            [observation], [snap], vault,
+            as_of_utc="2024-02-01T00:00:00Z", as_of_date="2024-02-01",
+        )
+
+    assert calls == []
+
+
 def test_derive_revalidates_mutated_snapshot_without_running_caller_eq_hash():
     raw = b'{"data":[{"Date":"2024-01-10","Code":"7203","ExRT":"1","AdjFactor":0.5}]}'
     snap = snapshot(payload=raw)

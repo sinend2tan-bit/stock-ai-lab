@@ -597,6 +597,8 @@ class RetrievalSnapshot:
     def __post_init__(self) -> None:
         if type(self) is not RetrievalSnapshot:
             raise ValueError("snapshot must use the exact RetrievalSnapshot type")
+        if type(self.request_params_json) is not str:
+            raise ValueError("request_params_json must be an exact string")
         if (type(self.endpoint) is not str or not self.endpoint.startswith("/")
                 or "?" in self.endpoint or "#" in self.endpoint or "%" in self.endpoint):
             raise ValueError("endpoint must be a path without query strings, fragments, or percent-encoding")
